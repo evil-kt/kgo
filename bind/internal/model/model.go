@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 // Package model defines the gokt-bind JSON schema v1 (docs/spec/06-go-interop.md#bind-json-schema-v1).
 //
 // All collections are slices (never maps) so encoding/json emits a fixed key

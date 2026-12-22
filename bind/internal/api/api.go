@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 // Package api writes and checks api.txt, the exported Go surface of a gokotlin
 // library (ADR-0030 section 5, decision #13). It reads Go only: the generated
 // packages below a directory, with go/types, so it also runs on a distributed

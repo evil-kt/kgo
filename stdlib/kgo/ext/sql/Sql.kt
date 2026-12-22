@@ -1,4 +1,7 @@
 // gokt-ext-go: database/sql context errors
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-280: `transaction { }` on DB, ctx form with TxOptions on DB and Conn: `defer tx.Rollback()` after Begin, `tx.Commit()` checked, no done flag.
 // P-279 (ADR-0038, spec 08 section 1): reads over `database/sql`. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go of its own.

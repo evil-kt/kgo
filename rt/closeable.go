@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package rt
 
 // AutoCloseable is Kotlin's kotlin.AutoCloseable (S4-04): the Go interface of the method Close() that a class of the user's code implements

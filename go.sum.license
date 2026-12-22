@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+go.sum was modified by the kgo contributors.
+Upstream file: bind/go.sum in gokotlin 0.12.0-alpha.

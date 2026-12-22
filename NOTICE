@@ -2,7 +2,10 @@ Kotlin/Go
 
 This source distribution is derived from gokotlin 0.12.0-alpha by
 CaspianVahagn and contributors. The Kotlin/Go compiler, Kotlin AmiGo,
-mixed build path and Go runtime in this tree have been modified.
+mixed build path and Go runtime in this tree have been modified by
+the kgo contributors. This includes changes to the Go runtime import
+path in the generated Go test fixtures. For checksum files and exact
+test outputs, the modification notices are in adjacent .license files.
 
 The public Kotlin APIs and selected algorithms are adapted from the
 Kotlin standard library. Copyright 2010-2025 JetBrains s.r.o. and

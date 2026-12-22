@@ -1,8 +1,8 @@
 Kotlin/Go runtime
 
 Derived from the Go runtime of gokotlin by CaspianVahagn and contributors.
-This version changes the collection representation, numeric and Unicode
-semantics, exception handling and coroutine execution.
+The kgo contributors modified the collection representation, numeric
+and Unicode semantics, exception handling and coroutine execution.
 
 The seeded random generator, bounded sampling and duration algorithms
 follow the Kotlin standard library. Copyright 2010-2025 JetBrains s.r.o.

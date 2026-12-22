@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.backend.lower
 
 import gokotlin.backend.codegen.GoImplements

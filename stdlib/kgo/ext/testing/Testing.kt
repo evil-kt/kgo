@@ -1,4 +1,7 @@
 // gokt-ext-go: testing
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-285 (ADR-0038, spec 08 §6, phase 2): subtests that survive a failing assertion. A compiler-shipped extension source: `rt.Subtest` is a Go function of `rt`
 // (declared `external`, as `contextWithCancel` is in `gokotlin.concurrent`), the extension is `inline`, so this file emits no Go of its own. kotlin.test stays the

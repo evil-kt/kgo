@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Adapted from Kotlin 2.5.0 (Random.kt and URandom.kt) by the kgo contributors.
+// Copyright 2010-2021 JetBrains s.r.o. and Kotlin Programming Language contributors.
+
 // The seeded stream, bounded rejection rules and byte ordering follow
 // kotlin.random.Random and XorWowRandom (Kotlin 2.5.0, Apache-2.0).
 // Copyright 2010-2018 JetBrains s.r.o. and Kotlin Programming Language contributors.

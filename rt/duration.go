@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Adapted from Kotlin 2.5.0 (Duration.kt and DurationUnit.kt) by the kgo contributors.
+// Copyright 2010-2025 JetBrains s.r.o. and Kotlin Programming Language contributors.
+
 // Duration follows the two precisions and rendering conventions of
 // kotlin.time.Duration (Kotlin 2.5.0, Apache-2.0). The Go implementation
 // uses checked integer arithmetic, including at the precision boundary.

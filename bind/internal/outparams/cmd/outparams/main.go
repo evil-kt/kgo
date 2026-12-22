@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 // Command outparams is the measurement driver of the P-310 spike: it loads
 // Go packages as gokt-bind does, runs the binder's walk (the baseline cost of
 // a bind cache miss) and the out-parameter analysis, and prints the verdict

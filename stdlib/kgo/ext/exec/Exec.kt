@@ -1,4 +1,7 @@
 // gokt-ext-go: os/exec context errors strings os bufio syscall time
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-282 (ADR-0038, spec 08 section 5): process execution over `os/exec`. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go of its own.
 // The receiver of the `command { }` block is the bound `*exec.Cmd`: every Go field is already a property (`dir`, `env`, `stdin`, `stdout`, `stderr`, `waitDelay`) and `run()`, `start()`, `wait()`,

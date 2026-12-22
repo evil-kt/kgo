@@ -1,4 +1,7 @@
 // gokt-ext-go: context sync sync/atomic time
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-99 (ADR-0039): the Go-native concurrency DSL. A compiler-shipped extension source (ADR-0038): analysed next to the binding stubs of the Go packages above
 // when a program imports `gokotlin.concurrent`. It adds to what `kotlin` already has without an import (`go { }`, `defer { }`, `Chan<T>`, `select { }`) and to

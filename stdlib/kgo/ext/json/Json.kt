@@ -1,4 +1,7 @@
 // gokt-ext-go: encoding/json io
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-276 (ADR-0038, spec 08 section 2): `encoding/json` without the byte-array and pointer noise. A compiler-shipped extension source: every declaration is
 // `inline`, so it emits no Go of its own. `decodeJson(target)` fills the object it is given and returns it (so Kotlin defaults of a class stay), the same shape as

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 /**
  * P-253: the `gokt-bind` JSON schema v1 (docs/spec/06-go-interop.md#bind-json-schema-v1, `bind/internal/model/model.go`) read for the stub generator of the native `gokt`,
  * ported from the JVM's `stubgen/BindModel.kt` (removed in P-260). Members keep the order of the file, which `gokt-bind` sorts.

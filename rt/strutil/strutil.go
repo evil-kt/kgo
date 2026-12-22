@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 // Package strutil holds the String conversions of the gokotlin stdlib that have no one-line Go mapping (S2-07).
 //
 // Lengths are byte lengths (D7), except padStart / padEnd, which count code points. A malformed number panics with a Kotlin NumberFormatException (S4-08).

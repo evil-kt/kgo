@@ -1,4 +1,7 @@
 // gokt-ext-go: net/http net/url crypto/tls time io encoding/json context strings bytes
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-98 (ADR-0038): the net/http DSL. A compiler-shipped extension source: analysed next to the binding stubs of the Go packages above when a program
 // imports `gokotlin.http`, and every declaration is `inline`, so it emits no Go of its own: a block becomes field assignments on a local, a route

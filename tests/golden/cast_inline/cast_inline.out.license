@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+cast_inline.out was modified by the kgo contributors.
+Upstream file: tests/golden/cast_inline/cast_inline.out in gokotlin 0.12.0-alpha.

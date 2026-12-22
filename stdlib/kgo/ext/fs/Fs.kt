@@ -1,4 +1,7 @@
 // gokt-ext-go: os io io/fs path/filepath bufio errors
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-281 (ADR-0038, spec 08 section 3): files and lifetimes over `os` / `io/fs`. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go
 // of its own. Modes are Go's defaults, `0o644` for files and `0o755` for directories, written `FileMode("644".toInt(8))` (ADR-0049 folds it to `fs.FileMode(0o644)`).

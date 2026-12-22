@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package rt
 
 // Result is Kotlin's kotlin.Result<T> (S4-05): a success value or a failure exception, used through a pointer like a final class (a nullable

@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+panic_trace_order.out was modified by the kgo contributors.
+Upstream file: tests/golden/panic_trace_order/panic_trace_order.out in gokotlin 0.12.0-alpha.

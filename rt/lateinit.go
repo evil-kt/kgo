@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package rt
 
 // Lateinit is a `lateinit var` that is not a member of a class: a top-level property or a local variable (P-21, Q193). A member of a class has its

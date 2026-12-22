@@ -1,5 +1,7 @@
 # kgo · Kotlin/Go
 
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 kgo 让同一个 Go 项目中的 `.kt` 和 `.go` 文件互相调用，编译成原生程序。Kotlin AmiGo 处理 Kotlin 语义、Go 类型投影、模块依赖和运行时。独立的 [MixGo](https://github.com/IceCream-QAQ/MixGo) 在本机 SDK 上构建宿主，接收 AST 并参与 Go 构建。应用运行时无需 JVM。
 
 **实验性版本 0.5.0。** 当前验证平台为 macOS ARM64，支持完整的 Go 1.26.5、1.27.0、1.27.5 SDK 和 K2 2.5.0、2.4.21。构建编译器需 JDK 25、Python 3.9+ 和 Go。首次执行会下载 [go.mod](go.mod) 锁定的依赖和校验过的 Maven JAR。
@@ -14,7 +16,7 @@ cd kgo
 
 [示例](examples/interop/Main.kt)让同一个 Go 泛型函数分别接收 Go 对象和 Kotlin 对象，输出 `Hello, Ada` 和 `KOTLIN`。应用工程沿用 `go.mod`，无需 Gradle。下面的[命令行用法](#直接运行)说明如何激活客户端后直接使用 `go build`。
 
-项目基于 [gokotlin 0.12.0-alpha](https://github.com/CaspianVahagn/gokotlin/tree/a46fe607bed82678004a56287036fe12f9c26b4d) 独立开发。保留原始提交、[Apache 2.0 许可](LICENSE)、[项目通知](NOTICE)和[第三方来源](THIRD_PARTY.md)。旧构建工具、历史文档、IDE 插件和模块路径迁移见[维护范围](docs/maintenance.md)。
+kgo 贡献者基于 [gokotlin 0.12.0-alpha](https://github.com/CaspianVahagn/gokotlin/tree/a46fe607bed82678004a56287036fe12f9c26b4d) 修改了本文档和项目源码。保留原始提交、[Apache 2.0 许可](LICENSE)、[项目通知](NOTICE)和[第三方来源](THIRD_PARTY.md)。旧构建工具、历史文档、IDE 插件和模块路径迁移见[维护范围](docs/maintenance.md)。
 
 [十项平台差异与决策记录](docs/adr/0056-kotlin-go-diagnostics.md)列出三项诊断修复和七项保留行为。`./kgo diagnostics --list` 查看清单，`./kgo diagnostics --race --vet` 逐项验证 Go 行为。使用对应版本的 `--js-stdlib /path/to/kotlin-stdlib-js-2.5.0.klib` 可加入 JVM 和 JS 对照。
 

@@ -1,4 +1,7 @@
 // gokt-ext-go: net/http net/http/httptest testing io strings bytes encoding/json
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-277 (ADR-0038, spec 08 §6): in-process tests of an http.Handler, phase 1. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go of
 // its own: `serve` becomes `httptest.NewRequest` + `httptest.NewRecorder` + `h.ServeHTTP(rec, req)`, `withTestServer` an `httptest.NewServer` with a `defer srv.Close()`.

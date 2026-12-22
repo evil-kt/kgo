@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package rt
 
 // Kotlin's `Number` (P-352) is an `any` that holds the value of one of its subclasses: an int8 (Byte), int16 (Short), int (Int), int64 (Long),
