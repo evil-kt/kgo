@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_generics_struct.kt:3:1

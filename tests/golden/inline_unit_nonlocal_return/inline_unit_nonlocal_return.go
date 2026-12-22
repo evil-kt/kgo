@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line inline_unit_nonlocal_return.kt:10:1

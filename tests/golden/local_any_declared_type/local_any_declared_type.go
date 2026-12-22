@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line local_any_declared_type.kt:1:1

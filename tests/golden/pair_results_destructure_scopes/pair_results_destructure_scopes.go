@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
-	"github.com/CaspianVahagn/gokotlin/rt/strutil"
+	"github.com/evil-kt/kgo/rt"
+	"github.com/evil-kt/kgo/rt/strutil"
 )
 
 //line pair_results_destructure_scopes.kt:5:1

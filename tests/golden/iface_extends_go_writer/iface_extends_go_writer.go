@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line iface_extends_go_writer.kt:5:1

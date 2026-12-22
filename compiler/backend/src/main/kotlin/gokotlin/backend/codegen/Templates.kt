@@ -20,7 +20,7 @@ import gokotlin.goast.SourcePos
  * `5` for `5.0`, Q39), `Any`/`Any?` `fmt.Sprint(x)`. Constants are converted by the compiler and merged into the neighbouring literals.
  */
 object Templates {
-    const val RT = "github.com/CaspianVahagn/gokotlin/rt"
+    const val RT = "github.com/evil-kt/kgo/rt"
 
     /** One operand: a compile-time [text] or an already translated Go string expression. */
     sealed interface Part {
@@ -56,7 +56,7 @@ object Templates {
             "kotlin.UByte", "kotlin.UShort", "kotlin.UInt" -> strconv("FormatUint", Conversion(GoType.Named(null, "uint64"), e, pos), BasicLit.int(10, pos))
             "kotlin.ULong" -> strconv("FormatUint", e, BasicLit.int(10, pos))
             "kotlin.Boolean" -> strconv("FormatBool", e)
-            "kotlin.Char" -> Conversion(GoType.Named(null, "string"), e, pos)
+            "kotlin.Char" -> Call(Selector(Ident(imports.use(RT)), "CharString"), listOf(e), pos = pos)
             "kotlin.Double" -> Call(Selector(Ident(imports.use(RT)), "FormatDouble"), listOf(e), pos = pos)
             "kotlin.Float" -> Call(Selector(Ident(imports.use(RT)), "FormatFloat"), listOf(e), pos = pos)
             "kotlin.Any" -> Call(Selector(Ident(imports.use("fmt")), "Sprint"), listOf(e), pos = pos)

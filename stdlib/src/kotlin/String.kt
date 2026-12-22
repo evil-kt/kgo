@@ -1,32 +1,35 @@
-@file:Suppress("NON_ABSTRACT_FUNCTION_WITH_NO_BODY", "NON_MEMBER_FUNCTION_NO_BODY", "MUST_BE_INITIALIZED_OR_BE_ABSTRACT")
+@file:Suppress("NON_ABSTRACT_FUNCTION_WITH_NO_BODY", "NON_MEMBER_FUNCTION_NO_BODY", "MUST_BE_INITIALIZED_OR_BE_ABSTRACT","MUST_BE_INITIALIZED")
 
 package kotlin
 
 import gokotlin.internal.GoIntrinsic
 
-public interface CharSequence
+public interface CharSequence {
+    @get:GoIntrinsic("`github.com/evil-kt/kgo/rt`.CharLength(\$0)")
+    public val length: Int
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.CharAt(\$0, \$1)")
+    public operator fun get(index: Int): Char
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.CharSubSequence(\$0, \$1, \$2)")
+    public fun subSequence(startIndex: Int, endIndex: Int): CharSequence
+}
 
 public class String : CharSequence, Comparable<String> {
+    public companion object {
+        @get:GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.IgnoreCaseOrder()")
+        public val CASE_INSENSITIVE_ORDER:Comparator<String>
+    }
     public operator fun plus(other: Any?): String
     public override fun compareTo(other: String): Int
 
-    // D7: the length and the index are in bytes (`len`, Go indexing); `s[i]` is the `Char` (code point) that starts at byte `i` (ADR-0020; a continuation byte is U+FFFD, an index out of range is an IndexOutOfBoundsException).
-    @get:GoIntrinsic("len(\$0)")
-    public val length: Int
+    // Both length and indexing use UTF-16 code units.
+    @get:GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.TextSize(\$0)")
+    public override val length: Int
 
     @GoIntrinsic("len(\$0) == 0")
     public fun isEmpty(): Boolean
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt/strutil`.CharAt(\$0, \$1)")
-    public operator fun get(index: Int): Char
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.UnitAt(\$0, \$1)")
+    public override operator fun get(index: Int): Char
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Substring(\$0, \$1, \$2)")
+    public override fun subSequence(startIndex: Int, endIndex: Int): CharSequence
 }
-
-/** Only meaningful as the source of a `for` loop: `for (c in "text")` ranges over the code points (a Go rune is a Kotlin `Char`, D5). */
-public operator fun CharSequence.iterator(): kotlin.collections.CharIterator
-
-// S2-06 proves the mechanism with these two; the rest of the String API is S2-07.
-@GoIntrinsic("strings.ToUpper")
-public fun String.uppercase(): String
-
-@GoIntrinsic("strings.ToLower")
-public fun String.lowercase(): String

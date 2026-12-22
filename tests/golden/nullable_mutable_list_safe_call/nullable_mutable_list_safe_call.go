@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line nullable_mutable_list_safe_call.kt:1:1

@@ -1,0 +1,43 @@
+# Source this file from the unpacked Kotlin AmiGo root in a subshell.
+# For activation from another directory, set KGO_HOME to the root first.
+_kgo_activate() {
+    KGO_HOME=${KGO_HOME:-"$PWD"}
+    if [ ! -f "$KGO_HOME/ENGINE" ] || [ ! -x "$KGO_HOME/bin/amigo-kotlin" ]; then
+        echo 'Set KGO_HOME to the unpacked Kotlin AmiGo root.' >&2
+        return 1
+    fi
+    if [ -z "${MIXGO_SDK:-}" ] || [ ! -x "$MIXGO_SDK/bin/go" ] || [ ! -f "$MIXGO_SDK/VERSION" ]; then
+        echo 'Set MIXGO_SDK to an absolute path to a Go SDK.' >&2
+        return 1
+    fi
+    _kgo_target=$(head -n 1 "$MIXGO_SDK/VERSION")
+    if [ -z "${MIXGO_HOME:-}" ] || [ ! -x "$MIXGO_HOME/bin/$_kgo_target-mixgo" ]; then
+        echo "Set MIXGO_HOME to the matching MixGo distribution for $_kgo_target." >&2
+        return 1
+    fi
+    _kgo_engine=${KGO_USE_ENGINE:-"$(cat "$KGO_HOME/ENGINE")"}
+    KGO_ENGINE="$KGO_HOME/engines/$_kgo_engine/jvm/lib"
+    if [ ! -f "$KGO_ENGINE/gokotlin-compiler.jar" ]; then
+        echo "No installed Kotlin/Go compiler for $_kgo_engine." >&2
+        return 1
+    fi
+    if [ ! -f "$KGO_ENGINE/kotlin-stdlib-$_kgo_engine.jar" ]; then
+        echo "Run python3 \"$KGO_HOME/tools/kgo_libs.py\" --engine $_kgo_engine --fetch or use --jars." >&2
+        return 1
+    fi
+    if [ -n "${JAVA_HOME:-}" ]; then
+        PATH="$JAVA_HOME/bin:$PATH"
+    fi
+    if ! command -v java >/dev/null; then
+        echo 'Install JDK 25 for the Kotlin compiler.' >&2
+        return 1
+    fi
+    export KGO_HOME KGO_ENGINE MIXGO_HOME MIXGO_SDK
+    export GOTOOLCHAIN="$_kgo_target-mixgo"
+    export PATH="$KGO_HOME/bin:$MIXGO_HOME/bin:$MIXGO_SDK/bin:$PATH"
+    export MIXGO_AMIGOS="$KGO_HOME/amigo.json${KGO_EXTRA_AMIGOS:+:$KGO_EXTRA_AMIGOS}"
+    export KGO_LOCAL_RT="$KGO_HOME/rt"
+    unset _kgo_engine _kgo_target
+}
+_kgo_activate || return 1
+unset -f _kgo_activate

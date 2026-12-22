@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_stringer_tostring.kt:9:1

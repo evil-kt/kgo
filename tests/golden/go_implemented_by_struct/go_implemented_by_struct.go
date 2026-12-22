@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_implemented_by_struct.kt:6:1

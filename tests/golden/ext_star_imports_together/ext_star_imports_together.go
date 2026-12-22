@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line ext_star_imports_together.kt:8:1

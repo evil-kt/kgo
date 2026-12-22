@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line not_null_interface.kt:8:1

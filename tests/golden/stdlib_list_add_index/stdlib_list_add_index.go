@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line stdlib_list_add_index.kt:2:1

@@ -1,0 +1,124 @@
+{
+  "format": "kotlin-go.kmd",
+  "major": 1,
+  "minor": 0,
+  "requires": [],
+  "module": "demo.local/sliceinfo",
+  "package": ["demo", "shapes"],
+  "goPackage": "demo.local/sliceinfo",
+  "unit": "Shapes.kt",
+  "types": [
+    {
+      "kind": "class",
+      "classifier": {"module": "demo.local/sliceinfo", "package": ["demo", "shapes"], "path": ["Shapes"]}
+    },
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["String"]}},
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["String"]},
+      "nullable": true
+    },
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Int"]}},
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Unit"]}},
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "go"], "path": ["GoSlice"]},
+      "args": [1]
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "go"], "path": ["GoSlice"]},
+      "args": [5]
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "go"], "path": ["GoSlice"]},
+      "args": [2]
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "go"], "path": ["GoSlice"]},
+      "args": [3]
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "go"], "path": ["GoSlice"]},
+      "args": ["*"]
+    }
+  ],
+  "declarations": [
+    {"kind": "class", "name": "Shapes", "visibility": "public", "modality": "final"},
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["Shapes"],
+      "primary": true,
+      "parameters": [{"role": "value", "name": "label", "type": 1, "optional": true}],
+      "type": 0
+    },
+    {
+      "kind": "property",
+      "name": "label",
+      "visibility": "public",
+      "modality": "final",
+      "owner": ["Shapes"],
+      "parameters": [{"role": "instance", "type": 0}],
+      "type": 1
+    },
+    {
+      "kind": "function",
+      "name": "describe",
+      "visibility": "public",
+      "modality": "final",
+      "owner": ["Shapes"],
+      "parameters": [{"role": "instance", "type": 0}, {"role": "value", "name": "suffix", "type": 1, "optional": true}],
+      "type": 1
+    },
+    {
+      "kind": "function",
+      "name": "matrix",
+      "visibility": "public",
+      "modality": "final",
+      "owner": ["Shapes"],
+      "parameters": [{"role": "instance", "type": 0}],
+      "type": 6
+    },
+    {
+      "kind": "function",
+      "name": "slots",
+      "visibility": "public",
+      "modality": "final",
+      "owner": ["Shapes"],
+      "parameters": [{"role": "instance", "type": 0}, {"role": "value", "name": "values", "type": 7}],
+      "type": 7
+    },
+    {
+      "kind": "function",
+      "name": "numbers",
+      "visibility": "public",
+      "modality": "final",
+      "owner": ["Shapes"],
+      "parameters": [{"role": "instance", "type": 0}, {"role": "value", "name": "values", "type": 8}],
+      "type": 8
+    },
+    {
+      "kind": "function",
+      "name": "upper",
+      "visibility": "public",
+      "modality": "final",
+      "owner": ["Shapes"],
+      "parameters": [{"role": "instance", "type": 0}, {"role": "value", "name": "values", "type": 6}],
+      "type": 4
+    },
+    {
+      "kind": "function",
+      "name": "projected",
+      "visibility": "public",
+      "modality": "final",
+      "owner": ["Shapes"],
+      "parameters": [{"role": "instance", "type": 0}, {"role": "value", "name": "values", "type": 9}],
+      "type": 3
+    }
+  ]
+}

@@ -5,7 +5,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line intrinsic_template.kt:18:1

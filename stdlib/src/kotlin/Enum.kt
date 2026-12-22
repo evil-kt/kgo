@@ -3,6 +3,7 @@
 package kotlin
 
 public abstract class Enum<E : Enum<E>>(name: String = "", ordinal: Int = 0) : Comparable<E> {
+    public companion object {}
     public final val name: String
     public final val ordinal: Int
     public final override fun compareTo(other: E): Int

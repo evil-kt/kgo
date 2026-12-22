@@ -30,6 +30,7 @@ import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.util.TypeRemapper
 import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.util.deepCopyWithSymbols
+import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.util.fileOrNull
 import org.jetbrains.kotlin.ir.util.originalOfPreparedInlineFunctionCopy
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
@@ -98,6 +99,51 @@ class InlinePhase(private val userOnly: Boolean = false) : GoktLowering {
         if (!userOnly) files.forEach { ArrayAddAll().lower(it) }
         val inliner = object : FunctionInlining(lowering, resolver) {}
         files.forEach { inliner.lower(it) }
+        // 2.4 emits classic property references, 2.5 FIR usually emits the
+        // typed adapters already. Normalize after lambda inlining so SAM
+        // conversions and inline return targets remain untouched.
+        if (ctx.typedReferences && !userOnly) {
+            val references=org.jetbrains.kotlin.backend.common.lower.UpgradeCallableReferences(lowering, false)
+            files.filter(UserCode::isUser).forEach { upgradeReferences(it, references) }
+        }
+    }
+
+    /**
+     * The body of a Go statement DSL is syntax. Keep its literal node and
+     * extension receiver while upgrading callable references in the body.
+     * In particular the select lowering uses the receiver symbol to tell
+     * case calls apart from arbitrary calls.
+     */
+    private fun upgradeReferences(
+        file: IrFile,
+        pass: org.jetbrains.kotlin.backend.common.lower.UpgradeCallableReferences,
+    ) {
+        val restore = mutableListOf<() -> Unit>()
+        file.acceptChildrenVoid(object : IrVisitorVoid() {
+            override fun visitElement(element: IrElement) = element.acceptChildrenVoid(this)
+            override fun visitCall(expression: IrCall) {
+                val target = expression.symbol.takeIf { it.isBound }?.owner
+                if (target != null && (SelectCalls.isCaseFunction(target) ||
+                        target.kotlinFqName.asString() in setOf("kotlin.select", "kotlin.go", "kotlin.defer"))) {
+                    val index = expression.arguments.lastIndex
+                    val literal = expression.arguments.getOrNull(index) as? IrFunctionExpression
+                    if (literal != null) {
+                        val receiver = literal.function.parameters.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }
+                        val origin = receiver?.origin
+                        restore += {
+                            if (receiver != null && origin != null) {
+                                receiver.kind = IrParameterKind.ExtensionReceiver
+                                receiver.origin = origin
+                            }
+                            expression.arguments[index] = literal
+                        }
+                    }
+                }
+                super.visitCall(expression)
+            }
+        })
+        pass.lower(file)
+        restore.forEach { it() }
     }
 
     private fun unsupported(): Nothing = error("not available in the gokotlin inliner context")

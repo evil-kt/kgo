@@ -66,6 +66,25 @@ func closedSend() {
 // Send is `ch.send(v)` of a `kotlinx.coroutines.channels.SendChannel` (ADR-0029 section 6, P-30): the Go send, or the CancellationException of ctx when
 // the coroutine is cancelled while it waits (a blocked sender unwinds with its scope). A closed channel throws ClosedSendChannelException.
 func Send[T any](ctx context.Context, ch chan<- T, v T) {
+	if f, ok := ctx.(*Frame); ok {
+		ThrowIfCancelled(f.Context)
+		defer closedSend()
+		select {
+		case ch <- v:
+			return
+		default:
+		}
+		waitNative(f, ch, true, func(w *suspension) {
+			defer closedSend()
+			select {
+			case ch <- v:
+				w.resolve(nil, nil)
+			case <-f.Context.Done():
+				w.cancel(cancelledBy(f.Context))
+			}
+		})
+		return
+	}
 	defer closedSend()
 	select {
 	case ch <- v:
@@ -77,6 +96,25 @@ func Send[T any](ctx context.Context, ch chan<- T, v T) {
 // Receive is `ch.receive()`: the next value, or the CancellationException of ctx when the coroutine is cancelled while it waits. A closed, drained channel
 // throws ClosedReceiveChannelException.
 func Receive[T any](ctx context.Context, ch <-chan T) T {
+	if f, ok := ctx.(*Frame); ok {
+		ThrowIfCancelled(f.Context)
+		select {
+		case v, open := <-ch:
+			if !open {
+				panic(NewClosedReceiveChannelException(Ptr(channelClosed)))
+			}
+			return v
+		default:
+		}
+		waitForValue(f, ch, func(v T, open bool) outcome {
+			if !open {
+				return outcome{failure: NewClosedReceiveChannelException(Ptr(channelClosed))}
+			}
+			return outcome{value: v}
+		})
+		var zero T
+		return zero
+	}
 	select {
 	case v, ok := <-ch:
 		if !ok {
@@ -98,6 +136,7 @@ const (
 // ChannelResult is `kotlinx.coroutines.channels.ChannelResult<T>` (P-30): what `receiveCatching`, `trySend` and `tryReceive` return, used through a pointer
 // like Result. It is a success with a value, a failure (nothing to receive / no room to send yet) or closed (a failure too).
 type ChannelResult[T any] struct {
+	cause Throwable
 	value T
 	state int
 }
@@ -114,8 +153,15 @@ func (r *ChannelResult[T]) IsFailure() bool { return r.state != resultSuccess }
 // Value is the value of a success, the zero value of any other result.
 func (r *ChannelResult[T]) Value() T { return r.value }
 
-// ThrowFailure throws the exception that `getOrThrow()` throws for a failed result.
+// ExceptionOrNull returns the close cause, if one was supplied.
+func (r *ChannelResult[T]) ExceptionOrNull() Throwable { return r.cause }
+
+// ThrowFailure retains the original Go channel API's receive behavior.
+// Kotlin ChannelResult uses GetOrThrow for its separate failure contract.
 func (r *ChannelResult[T]) ThrowFailure() {
+	if r.cause != nil {
+		panic(r.cause)
+	}
 	if r.state == resultClosed {
 		panic(NewClosedReceiveChannelException(Ptr(channelClosed)))
 	}
@@ -124,6 +170,21 @@ func (r *ChannelResult[T]) ThrowFailure() {
 
 // ReceiveCatching is `ch.receiveCatching()`: like Receive, but a closed channel is a closed result, not an exception.
 func ReceiveCatching[T any](ctx context.Context, ch <-chan T) *ChannelResult[T] {
+	if f, ok := ctx.(*Frame); ok {
+		ThrowIfCancelled(f.Context)
+		r := TryReceive(ch)
+		if r.state != resultFailed {
+			return r
+		}
+		waitForValue(f, ch, func(v T, open bool) outcome {
+			result := &ChannelResult[T]{value: v}
+			if !open {
+				result.state = resultClosed
+			}
+			return outcome{value: result}
+		})
+		return nil
+	}
 	select {
 	case v, ok := <-ch:
 		if !ok {
@@ -185,9 +246,11 @@ func CloseChannel[T any](ch chan<- T) (closed bool) {
 // ChannelIterator is the iterator of `for (x in channel)` (P-30): `HasNext` waits for the next value, so that the loop is cancellable; a closed, drained
 // channel ends it.
 type ChannelIterator[T any] struct {
-	ch    <-chan T
-	value T
-	ready bool
+	coroutine *CoroutineChannel[T]
+	ch        <-chan T
+	value     T
+	ready     bool
+	terminal  Throwable
 }
 
 // NewChannelIterator is `channel.iterator()`.
@@ -196,6 +259,27 @@ func NewChannelIterator[T any](ch <-chan T) *ChannelIterator[T] { return &Channe
 // HasNext waits for a value: true when there is one, false when the channel is closed and drained; the CancellationException of ctx when the coroutine is
 // cancelled while it waits.
 func (it *ChannelIterator[T]) HasNext(ctx context.Context) bool {
+	if it.coroutine != nil {
+		return it.hasNext(ctx)
+	}
+	if f, ok := ctx.(*Frame); ok && !it.ready {
+		ThrowIfCancelled(f.Context)
+		select {
+		case v, open := <-it.ch:
+			it.value, it.ready = v, open
+			return open
+		default:
+		}
+		waitNative(f, it.ch, false, func(w *suspension) {
+			select {
+			case v, open := <-it.ch:
+				w.resolve(resumeAction(func() any { it.value, it.ready = v, open; return open }), nil)
+			case <-f.Context.Done():
+				w.cancel(cancelledBy(f.Context))
+			}
+		})
+		return false
+	}
 	if it.ready {
 		return true
 	}
@@ -213,11 +297,21 @@ func (it *ChannelIterator[T]) HasNext(ctx context.Context) bool {
 
 // Next is the value that HasNext has found.
 func (it *ChannelIterator[T]) Next() T {
+	if it.terminal != nil {
+		cause := it.terminal
+		it.terminal = nil
+		panic(cause)
+	}
 	if !it.ready {
+		if it.coroutine != nil {
+			panic(NewIllegalStateException(Ptr("Call hasNext before next"), nil))
+		}
 		panic(NewClosedReceiveChannelException(Ptr(channelClosed)))
 	}
-	it.ready = false
-	return it.value
+	item := it.value
+	var zero T
+	it.value, it.ready = zero, false
+	return item
 }
 
 // ProducerScope is the `this` of the block of `produce` (P-30): the scope of the producing coroutine and the channel that it sends to.
@@ -246,6 +340,22 @@ func (s *Scope) scope() *Scope { return s }
 // not a closed channel that the consumer may see first).
 func Produce[T any](s scoper, capacity int, block func(ctx context.Context, p *ProducerScope[T])) <-chan T {
 	ch := make(chan T, capacity)
+	if owner := s.scope(); owner.managed() {
+		j := &job{}
+		parent, ctx, d := owner.childContext(nil)
+		t := newTask(parent, ctx, d, j, false, false, nil)
+		t.listen(func(r outcome) {
+			if r.failure == nil {
+				CloseChannel(ch)
+			} else if _, ok := r.failure.(CancellationException); ok {
+				CloseChannel(ch)
+			}
+		})
+		beginTask(t, unitBody(func(ctx context.Context, c *Scope) {
+			block(ctx, &ProducerScope[T]{Scope: c, Ch: ch})
+		}), false)
+		return ch
+	}
 	s.scope().Launch(func(ctx context.Context, c *Scope) {
 		defer func() {
 			r := recover()

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line mutable_list_elements.kt:1:1

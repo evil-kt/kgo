@@ -2,6 +2,8 @@
 
 package kotlin
 
+import kotlin.contracts.*
+
 import gokotlin.internal.GoIntrinsic
 
 /**
@@ -25,24 +27,34 @@ public class Result<out T> private constructor() {
 
     @GoIntrinsic("\$0.String()")
     public override fun toString(): String
+    @GoIntrinsic("\$0.Equals(\$1)")
+    public override fun equals(other: Any?): Boolean
+    @GoIntrinsic("\$0.HashCode()")
+    public override fun hashCode(): Int
+
+    /** The value of a success, null for a failure. */
+    public inline fun getOrNull(): T? = if (isFailure) null else value
+
+    /** The exception of a failure, null for a success. */
+    public inline fun exceptionOrNull(): Throwable? = if (isFailure) failure else null
 
     public companion object {
         /** A success of [value]. */
-        @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.ResultSuccess[\$T0](\$0)")
+        @GoIntrinsic("`github.com/evil-kt/kgo/rt`.ResultSuccess[\$T0](\$0)")
         public fun <T> success(value: T): Result<T>
 
         /** A failure of [exception]: the same exception object, `getOrThrow` throws it again. */
-        @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.ResultFailure[\$T0](\$0)")
+        @GoIntrinsic("`github.com/evil-kt/kgo/rt`.ResultFailure[\$T0](\$0)")
         public fun <T> failure(exception: Throwable): Result<T>
     }
 }
 
 /** The success of [value] (what `Result.success` is; the inline functions below call it, a companion member is not inlined). Not in Kotlin's API. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.ResultSuccess[\$T0](\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.ResultSuccess[\$T0](\$0)")
 public fun <T> resultSuccess(value: T): Result<T>
 
 /** The failure of [exception] (what `Result.failure` is; see [resultSuccess]). Not in Kotlin's API. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.ResultFailure[\$T0](\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.ResultFailure[\$T0](\$0)")
 public fun <T> resultFailure(exception: Throwable): Result<T>
 
 /** Calls [block] and wraps its value in a success, or the exception it throws in a failure: a `try` of the block. */
@@ -63,12 +75,6 @@ public inline fun <T, R> T.runCatching(block: T.() -> R): Result<R> {
     }
 }
 
-/** The value of a success, null for a failure. */
-public inline fun <T> Result<T>.getOrNull(): T? = if (isFailure) null else value
-
-/** The exception of a failure, null for a success. */
-public inline fun <T> Result<T>.exceptionOrNull(): Throwable? = if (isFailure) failure else null
-
 /** The value of a success; throws the exception of a failure (the same object). */
 public inline fun <T> Result<T>.getOrThrow(): T {
     if (isFailure) throw failure
@@ -76,18 +82,30 @@ public inline fun <T> Result<T>.getOrThrow(): T {
 }
 
 /** The value of a success, or [onFailure] applied to the exception of a failure. */
-public inline fun <R, T : R> Result<T>.getOrElse(onFailure: (exception: Throwable) -> R): R = if (isFailure) onFailure(failure) else value
+public inline fun <R, T : R> Result<T>.getOrElse(onFailure: (exception: Throwable) -> R): R {
+    contract { callsInPlace(onFailure, InvocationKind.AT_MOST_ONCE) }
+    return if (isFailure) onFailure(failure) else value
+}
 
 /** The value of a success, or [defaultValue] for a failure. */
 public inline fun <R, T : R> Result<T>.getOrDefault(defaultValue: R): R = if (isFailure) defaultValue else value
 
 /** [onSuccess] applied to the value of a success, or [onFailure] to the exception of a failure. */
-public inline fun <R, T> Result<T>.fold(onSuccess: (value: T) -> R, onFailure: (exception: Throwable) -> R): R =
-    if (isFailure) onFailure(failure) else onSuccess(value)
+public inline fun <R, T> Result<T>.fold(onSuccess: (value: T) -> R, onFailure: (exception: Throwable) -> R): R {
+    contract {
+        callsInPlace(onSuccess, InvocationKind.AT_MOST_ONCE)
+        callsInPlace(onFailure, InvocationKind.AT_MOST_ONCE)
+    }
+    return if (isFailure) onFailure(failure) else onSuccess(value)
+}
+
 
 /** A success of [transform] applied to the value, or the failure unchanged. */
-public inline fun <R, T> Result<T>.map(transform: (value: T) -> R): Result<R> =
-    if (isFailure) resultFailure(failure) else resultSuccess(transform(value))
+public inline fun <R, T> Result<T>.map(transform: (value: T) -> R): Result<R> {
+    contract { callsInPlace(transform, InvocationKind.AT_MOST_ONCE) }
+    return if (isFailure) resultFailure(failure) else resultSuccess(transform(value))
+}
+
 
 /** Like [map], but an exception that [transform] throws makes a failure. */
 public inline fun <R, T> Result<T>.mapCatching(transform: (value: T) -> R): Result<R> {
@@ -101,16 +119,20 @@ public inline fun <R, T> Result<T>.mapCatching(transform: (value: T) -> R): Resu
 
 /** [action] applied to the value of a success; the result is this one. */
 public inline fun <T> Result<T>.onSuccess(action: (value: T) -> Unit): Result<T> {
+    contract { callsInPlace(action, InvocationKind.AT_MOST_ONCE) }
     if (isSuccess) action(value)
     return this
 }
 
 /** [action] applied to the exception of a failure; the result is this one. */
 public inline fun <T> Result<T>.onFailure(action: (exception: Throwable) -> Unit): Result<T> {
+    contract { callsInPlace(action, InvocationKind.AT_MOST_ONCE) }
     if (isFailure) action(failure)
     return this
 }
 
 /** The value of a success, or the value of [transform] applied to the exception of a failure. */
-public inline fun <R, T : R> Result<T>.recover(transform: (exception: Throwable) -> R): Result<R> =
-    if (isFailure) resultSuccess(transform(failure)) else resultSuccess(value)
+public inline fun <R, T : R> Result<T>.recover(transform: (exception: Throwable) -> R): Result<R> {
+    contract { callsInPlace(transform, InvocationKind.AT_MOST_ONCE) }
+    return if (isFailure) resultSuccess(transform(failure)) else resultSuccess(value)
+}

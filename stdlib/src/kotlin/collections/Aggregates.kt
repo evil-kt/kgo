@@ -10,11 +10,11 @@ import gokotlin.internal.GoIntrinsic
 // an empty result is `null` (a `*int` for `Int`, `nil` for a class reference).
 
 /** Throws Kotlin's `NoSuchElementException` with [message] (S4-08): the failure of `first()`, `max()`, `single()` and the like on no element. */
-@GoIntrinsic("panic(`github.com/CaspianVahagn/gokotlin/rt`.NewNoSuchElementException(`github.com/CaspianVahagn/gokotlin/rt`.Ptr(\$0), nil))")
+@GoIntrinsic("panic(`github.com/evil-kt/kgo/rt`.NewNoSuchElementException(`github.com/evil-kt/kgo/rt`.Ptr(\$0), nil))")
 public fun panicEmptyCollection(message: String): Nothing
 
 /** Throws Kotlin's `UnsupportedOperationException` with [message] (S4-08): `reduce` on an empty list. */
-@GoIntrinsic("panic(`github.com/CaspianVahagn/gokotlin/rt`.NewUnsupportedOperationException(`github.com/CaspianVahagn/gokotlin/rt`.Ptr(\$0), nil))")
+@GoIntrinsic("panic(`github.com/evil-kt/kgo/rt`.NewUnsupportedOperationException(`github.com/evil-kt/kgo/rt`.Ptr(\$0), nil))")
 public fun panicUnsupportedOperation(message: String): Nothing
 
 public inline fun <T, R> List<T>.fold(initial: R, operation: (acc: R, T) -> R): R {
@@ -446,32 +446,4 @@ public inline fun List<Double>.average(): Double {
         total += element
     }
     return total / size.toDouble()
-}
-
-// `sumOf` has an `Int`, a `Long` and a `Double` overload; the type of the lambda's result picks one (`@OverloadResolutionByLambdaReturnType`, Q78).
-@OverloadResolutionByLambdaReturnType
-public inline fun <T> List<T>.sumOf(selector: (T) -> Int): Int {
-    var total = 0
-    for (element in this) {
-        total += selector(element)
-    }
-    return total
-}
-
-@OverloadResolutionByLambdaReturnType
-public inline fun <T> List<T>.sumOf(selector: (T) -> Long): Long {
-    var total = 0L
-    for (element in this) {
-        total += selector(element)
-    }
-    return total
-}
-
-@OverloadResolutionByLambdaReturnType
-public inline fun <T> List<T>.sumOf(selector: (T) -> Double): Double {
-    var total = 0.0
-    for (element in this) {
-        total += selector(element)
-    }
-    return total
 }

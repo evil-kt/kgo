@@ -32,7 +32,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/bind/internal/load"
+	"github.com/evil-kt/kgo/bind/internal/load"
 	"golang.org/x/tools/go/packages"
 )
 
@@ -40,7 +40,7 @@ import (
 const Version = "gokt api v1"
 
 // RtPath is the Go module of the runtime support.
-const RtPath = "github.com/CaspianVahagn/gokotlin/rt"
+const RtPath = "github.com/evil-kt/kgo/rt"
 
 // MarksFile is the sidecar that the compiler writes next to the generated
 // packages (and gokt export copies into the tree): which declarations are

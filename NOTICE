@@ -1,0 +1,15 @@
+Kotlin/Go
+
+This source distribution is derived from gokotlin 0.12.0-alpha by
+CaspianVahagn and contributors. The Kotlin/Go compiler, Kotlin AmiGo,
+mixed build path and Go runtime in this tree have been modified.
+
+The public Kotlin APIs and selected algorithms are adapted from the
+Kotlin standard library. Copyright 2010-2025 JetBrains s.r.o. and
+Kotlin Programming Language contributors. The coroutine API follows
+Kotlin and kotlinx.coroutines by JetBrains and contributors.
+
+For runtime distribution notices see rt/NOTICE and rt/UNICODE-LICENSE.
+MixGo is an independently versioned Go module, distributed separately.
+See https://github.com/IceCream-QAQ/MixGo for its source and notices.
+Source references are collected in THIRD_PARTY.md.

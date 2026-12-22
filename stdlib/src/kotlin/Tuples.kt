@@ -6,9 +6,9 @@ import gokotlin.internal.GoIntrinsic
 
 // Pair and Triple (S2-08, ADR-0007): the Go structs `rt.Pair[A, B]` and `rt.Triple[A, B, C]` of rt/tuples.go, used through a pointer. They are
 // declared here as plain classes (not `data`, whose synthesised members would have no Go form) with the members of a data class as intrinsics.
-// `copy` is an extension below; `toString` / `equals` / `hashCode` are the methods of the Go structs (`rt.ToString`, `rt.Equals`).
+// copy belongs to the class so named calls and callable references use the original type parameters.
 
-public class Pair<out A, out B> @GoIntrinsic("&`github.com/CaspianVahagn/gokotlin/rt`.Pair[\$T0, \$T1]{First: \$0, Second: \$1}") public constructor(first: A, second: B) {
+public class Pair<out A, out B> @GoIntrinsic("&`github.com/evil-kt/kgo/rt`.Pair[\$T0, \$T1]{First: \$0, Second: \$1}") public constructor(first: A, second: B) {
     @get:GoIntrinsic("\$0.First")
     public val first: A
 
@@ -21,11 +21,14 @@ public class Pair<out A, out B> @GoIntrinsic("&`github.com/CaspianVahagn/gokotli
     @GoIntrinsic("\$0.Second")
     public operator fun component2(): B
 
+    public inline fun copy(first: @UnsafeVariance A = this.first, second: @UnsafeVariance B = this.second): Pair<A, B> =
+        Pair(first, second)
+
     @GoIntrinsic("\$0.String()")
     public override fun toString(): String
 }
 
-public class Triple<out A, out B, out C> @GoIntrinsic("&`github.com/CaspianVahagn/gokotlin/rt`.Triple[\$T0, \$T1, \$T2]{First: \$0, Second: \$1, Third: \$2}") public constructor(first: A, second: B, third: C) {
+public class Triple<out A, out B, out C> @GoIntrinsic("&`github.com/evil-kt/kgo/rt`.Triple[\$T0, \$T1, \$T2]{First: \$0, Second: \$1, Third: \$2}") public constructor(first: A, second: B, third: C) {
     @get:GoIntrinsic("\$0.First")
     public val first: A
 
@@ -44,17 +47,16 @@ public class Triple<out A, out B, out C> @GoIntrinsic("&`github.com/CaspianVahag
     @GoIntrinsic("\$0.Third")
     public operator fun component3(): C
 
+    public inline fun copy(first: @UnsafeVariance A = this.first, second: @UnsafeVariance B = this.second, third: @UnsafeVariance C = this.third): Triple<A, B, C> =
+        Triple(first, second, third)
+
     @GoIntrinsic("\$0.String()")
     public override fun toString(): String
 }
 
 /** `a to b`: the Pair `(a, b)`. Inside `mapOf(...)` it is read as the entry `a: b` without a Pair (S2-03). */
-@GoIntrinsic("&`github.com/CaspianVahagn/gokotlin/rt`.Pair[\$T0, \$T1]{First: \$0, Second: \$1}")
+@GoIntrinsic("&`github.com/evil-kt/kgo/rt`.Pair[\$T0, \$T1]{First: \$0, Second: \$1}")
 public infix fun <A, B> A.to(that: B): Pair<A, B>
-
-public inline fun <A, B> Pair<A, B>.copy(first: A = this.first, second: B = this.second): Pair<A, B> = Pair(first, second)
-
-public inline fun <A, B, C> Triple<A, B, C>.copy(first: A = this.first, second: B = this.second, third: C = this.third): Triple<A, B, C> = Triple(first, second, third)
 
 public inline fun <T> Pair<T, T>.toList(): List<T> = listOf(first, second)
 

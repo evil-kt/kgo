@@ -1,6 +1,9 @@
 package rt
 
-import "sync"
+import (
+	"sync"
+	"sync/atomic"
+)
 
 // Lazy is Kotlin's Lazy<T> (S3-16): the value that the initialiser computes on the first Get, and that every later Get returns. The first Get
 // holds the lock while it runs the initialiser (Kotlin's default synchronized mode: concurrent readers wait for one computation). When the
@@ -8,13 +11,14 @@ import "sync"
 // that: it counts a panicking call as done.)
 //
 // The lock is the default of Kotlin's `lazy(initializer)` (LazyThreadSafetyMode.SYNCHRONIZED); a Lazy made by NewLazyUnsynchronized has none
-// (LazyThreadSafetyMode.NONE, S3-24). PUBLICATION is the locked one too: a stronger guarantee than Kotlin's.
+// (LazyThreadSafetyMode.NONE, S3-24). PUBLICATION permits concurrent computation but publishes a single winning value.
 type Lazy[T any] struct {
 	mu             sync.Mutex
 	unsynchronized bool // no lock (NONE); the zero value is the locked Lazy
 	init           func() T
 	value          T
-	done           bool
+	publication    bool
+	done           atomic.Bool
 }
 
 // LazyThreadSafetyMode is Kotlin's `kotlin.LazyThreadSafetyMode` (S3-28): an enum of the stdlib, so a Go named int with Kotlin's ordinals
@@ -42,15 +46,49 @@ func NewLazyUnsynchronized[T any](init func() T) *Lazy[T] {
 }
 
 // Get is the value of the Lazy: computed by the initialiser on the first call, then the same value.
+func LazyOf[T any](v T) *Lazy[T] {
+	l := &Lazy[T]{value: v}
+	l.done.Store(true)
+	return l
+}
+func NewLazyMode[T any](mode LazyThreadSafetyMode, init func() T) *Lazy[T] {
+	return &Lazy[T]{init: init, unsynchronized: mode == LazyThreadSafetyModeNone, publication: mode == LazyThreadSafetyModePublication}
+}
+func (l *Lazy[T]) IsInitialized() bool { return l.done.Load() }
+func (l *Lazy[T]) String() string {
+	if !l.IsInitialized() {
+		return "Lazy value not initialized yet."
+	}
+	return ToString(l.value)
+}
 func (l *Lazy[T]) Get() T {
+	if l.done.Load() {
+		return l.value
+	}
+	if l.publication {
+		l.mu.Lock()
+		factory := l.init
+		l.mu.Unlock()
+		if factory != nil {
+			v := factory()
+			l.mu.Lock()
+			if !l.done.Load() {
+				l.value = v
+				l.init = nil
+				l.done.Store(true)
+			}
+			l.mu.Unlock()
+		}
+		return l.value
+	}
 	if !l.unsynchronized {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 	}
-	if !l.done {
+	if !l.done.Load() {
 		l.value = l.init()
-		l.done = true
-		l.init = nil // the initialiser and what it captured are not kept after the value exists
+		l.init = nil
+		l.done.Store(true)
 	}
 	return l.value
 }

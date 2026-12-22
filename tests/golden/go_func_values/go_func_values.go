@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_func_values.kt:5:1

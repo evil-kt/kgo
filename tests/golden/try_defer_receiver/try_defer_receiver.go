@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line try_defer_receiver.kt:7:1

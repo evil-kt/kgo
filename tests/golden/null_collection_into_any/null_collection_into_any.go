@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"text/template"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line null_collection_into_any.kt:12:1

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line array_slice_ops.kt:2:1

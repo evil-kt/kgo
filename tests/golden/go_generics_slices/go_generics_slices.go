@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_generics_slices.kt:3:1

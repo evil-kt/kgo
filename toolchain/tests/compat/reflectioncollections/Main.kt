@@ -1,0 +1,40 @@
+import kotlin.reflect.*
+
+private fun inspect(value: Any) {
+    println(List::class.isInstance(value))
+    println(Set::class.isInstance(value))
+    println(Map::class.isInstance(value))
+    println(Collection::class.isInstance(value))
+    println(Iterable::class.isInstance(value))
+    println(Map.Entry::class.isInstance(value))
+    println(ArrayList::class.isInstance(value))
+}
+
+fun main() {
+    val list = listOf(1, 2)
+    val set = setOf("hi", "bye")
+    val map = mapOf(1 to "a", 2 to "b")
+    inspect(list)
+    inspect(set)
+    inspect(map)
+    inspect(emptyList<Int>())
+    inspect(arrayListOf(2, 4))
+    inspect(map.entries.first())
+    inspect(map.keys)
+    inspect(map.values)
+    inspect(intArrayOf(3))
+    inspect(arrayOf(3))
+    println(List::class == MutableList::class)
+    println(Map::class == MutableMap::class)
+    println(Set::class == MutableSet::class)
+    println(MutableList::class.qualifiedName)
+    println(MutableMap::class.qualifiedName)
+    println(MutableSet::class.qualifiedName)
+    println(List::class.safeCast(list) === list)
+    println(Map::class.safeCast(map) === map)
+    println(Set::class.safeCast(set) === set)
+    println(Collection::class.cast(list).size)
+    println(List::class.cast(list).first())
+    println(Set::class.cast(set).size)
+    println(Map::class.cast(map).size)
+}

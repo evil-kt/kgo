@@ -1,0 +1,27 @@
+test_alias_does_not_create_type (__main__.Contract.test_alias_does_not_create_type) ... ok
+test_bridge_is_opt_in (__main__.Contract.test_bridge_is_opt_in) ... ok
+test_canonical_keys (__main__.Contract.test_canonical_keys) ... ok
+test_canonical_text (__main__.Contract.test_canonical_text) ... ok
+test_dangling_cycles_and_spurious_rows (__main__.Contract.test_dangling_cycles_and_spurious_rows) ... ok
+test_future_and_old_readers (__main__.Contract.test_future_and_old_readers) ... ok
+test_go_fact_conflict (__main__.Contract.test_go_fact_conflict) ... ok
+test_legacy_cost_record (__main__.Contract.test_legacy_cost_record) ... ok
+test_multiple_modules_and_duplicate_registration (__main__.Contract.test_multiple_modules_and_duplicate_registration) ... ok
+test_non_callable (__main__.Contract.test_non_callable) ... ok
+test_overload_and_duplicate_detection (__main__.Contract.test_overload_and_duplicate_detection) ... ok
+test_overload_positions_and_vararg (__main__.Contract.test_overload_positions_and_vararg) ... ok
+test_policy_and_selection (__main__.Contract.test_policy_and_selection) ... ok
+test_prototype_replay (__main__.Contract.test_prototype_replay) ... ok
+test_real_sdk_oracle (__main__.Contract.test_real_sdk_oracle) ... ok
+test_receiver_and_visibility (__main__.Contract.test_receiver_and_visibility) ... ok
+test_recursive_generic_scope (__main__.Contract.test_recursive_generic_scope) ... ok
+test_relocation_policy_and_parameter_names (__main__.Contract.test_relocation_policy_and_parameter_names) ... ok
+test_runtime_shapes (__main__.Contract.test_runtime_shapes) ... ok
+test_scc_and_unlinked_type (__main__.Contract.test_scc_and_unlinked_type) ... ok
+test_sdk_oracle (__main__.Contract.test_sdk_oracle) ... ok
+test_unrelated_alias (__main__.Contract.test_unrelated_alias) ... ok
+
+----------------------------------------------------------------------
+Ran 22 tests in 0.310s
+
+OK

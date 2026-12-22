@@ -5,7 +5,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line scope_fns_nested.kt:1:1

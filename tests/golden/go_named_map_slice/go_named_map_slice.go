@@ -8,7 +8,7 @@ import (
 	"net/url"
 	"sort"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_named_map_slice.kt:8:1

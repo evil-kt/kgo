@@ -38,6 +38,16 @@ class Generics(private val host: ClassHost, private val names: GoNaming) {
         for (b in tp.superTypes) {
             val fq = b.classFqName?.asString()
             if (fq == "kotlin.Any" || fq == "kotlin.Comparable" || TypeMapper.isTypeParam(b)) continue
+            if (names.referenceProperties && TypeMapper.isIterator(b) &&
+                (b as? IrSimpleType)?.arguments?.singleOrNull() is org.jetbrains.kotlin.ir.types.IrStarProjection) {
+                mapped += GoType.Named(host.importPkg(Templates.RT), "IteratorLike")
+                continue
+            }
+            if (names.referenceProperties && (TypeMapper.isException(b) || TypeMapper.isIterable(b) || TypeMapper.isIterator(b) ||
+                    TypeMapper.isAbstractCollection(b))) {
+                mapped += host.goType(tp,b) ?: return null
+                continue
+            }
             val user = TypeMapper.userClass(b)
             if (user == null) continue // a library bound: `any`, the body reports what it cannot translate
             if (!TypeMapper.isInterface(b) || TypeMapper.isErased(b)) {
@@ -47,7 +57,7 @@ class Generics(private val host: ClassHost, private val names: GoNaming) {
             mapped += host.goType(tp, b) ?: return null
         }
         // a type parameter that is a map key or set element must be comparable (P-129, Q219)
-        if (key) mapped += GoType.Named(null, "comparable")
+        if (key && !names.referenceProperties) mapped += GoType.Named(null, "comparable")
         return when (mapped.size) {
             0 -> GoType.Any()
             1 -> mapped[0]

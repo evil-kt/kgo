@@ -1,0 +1,44 @@
+UserFailure: request
+	at main.handleRequest(Main.kt:9)
+	at main.Worker.loadURL(Main.kt:15)
+	at main.climb(Main.kt:20)
+	at main.climb(Main.kt:21)
+	at main.climb(Main.kt:21)
+	at main.main(Main.kt:39)
+PacketError: cycle
+	at diag.left.crash(Steps.kt:15)
+	at diag.right.crash(Steps.kt:7)
+	at diag.left.crash(Steps.kt:16)
+	at main.main(Main.kt:44)
+UserFailure: int
+	at main.fetch(Main.kt:25)
+	at main.main(Main.kt:49)
+UserFailure: string
+	at main.fetch(Main.kt:28)
+	at main.main(Main.kt:54)
+UserFailure: getter
+	at main.DataSource.<get-token>(Main.kt:33)
+	at main.main(Main.kt:60)
+UserFailure: setter
+	at main.DataSource.<set-token>(Main.kt:34)
+	at main.main(Main.kt:65)
+diag.left.Packet cannot be cast to diag.left.Reply
+SourceItem cannot be cast to DestItem
+SourceItem cannot be cast to DestItem
+9
+RemoteFailure: bridge
+	at bridge.receiveHTTP(Boundary.kt:10)
+	at bridge.receiveHTTP(Boundary.kt:11)
+	at main.main(Main.kt:74)
+RemoteFailure: bridge
+	at bridge.Entity.manage(Boundary.kt:17)
+	at main.main(Main.kt:79)
+RemoteFailure: bridge
+	at bridge.URL(Boundary.kt:22)
+	at main.main(Main.kt:84)
+UserFailure: numeric name
+	at main.func143(Main.kt:101)
+	at main.main(Main.kt:89)
+ChildError: inherited
+	at main.nestedFailure(Main.kt:108)
+	at main.main(Main.kt:94)

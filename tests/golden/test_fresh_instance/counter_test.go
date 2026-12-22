@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line counter_test.kt:4:1

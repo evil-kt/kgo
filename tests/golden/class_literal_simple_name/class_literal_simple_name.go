@@ -7,7 +7,7 @@ import (
 	"image"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line class_literal_simple_name.kt:4:1

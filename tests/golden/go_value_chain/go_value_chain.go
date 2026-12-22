@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_value_chain.kt:4:1

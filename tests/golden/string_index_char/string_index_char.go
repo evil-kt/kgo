@@ -5,8 +5,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
-	"github.com/CaspianVahagn/gokotlin/rt/strutil"
+	"github.com/evil-kt/kgo/rt"
+	"github.com/evil-kt/kgo/rt/strutil"
 )
 
 //line string_index_char.kt:2:22

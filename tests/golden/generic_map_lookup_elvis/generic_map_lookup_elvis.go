@@ -5,7 +5,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line generic_map_lookup_elvis.kt:2:1

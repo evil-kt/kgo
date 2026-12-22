@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
-	"github.com/CaspianVahagn/gokotlin/rt/httpc"
-	"github.com/CaspianVahagn/gokotlin/rt/strutil"
+	"github.com/evil-kt/kgo/rt"
+	"github.com/evil-kt/kgo/rt/httpc"
+	"github.com/evil-kt/kgo/rt/strutil"
 )
 
 //line http_client.kt:7:1

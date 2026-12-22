@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line nullable_value_class_into_iface.kt:4:1

@@ -1,3 +1,0 @@
-# The binder sees tagged/fast.go and not tagged/plain.go, and go run gets -tags fast (P-128).
-build:
-  tags: [fast]

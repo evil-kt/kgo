@@ -1,0 +1,30 @@
+private class Slot(var current: Int)
+private fun nested(value: Unit) = value == Unit
+private inline fun consume(action: () -> Unit) = nested(action())
+
+fun main() {
+    val numbers = mutableListOf(4, 8)
+    val array = intArrayOf(1, 2)
+    val words = arrayOf("before")
+    val map = mutableMapOf("n" to 1)
+    val cell = Slot(0)
+    var counter = 3
+    println(runCatching { numbers[0] = 6 }.isSuccess)
+    println(runCatching { numbers[1] += 2 }.getOrNull() == Unit)
+    println(runCatching { array[1] = 2 }.isSuccess)
+    println(runCatching { words[0] = "after" }.isSuccess)
+    println(runCatching { map["n"] = 5 }.isSuccess)
+    println(runCatching { cell.current++ }.getOrNull())
+    println(runCatching { cell.current = 8 }.isSuccess)
+    println(runCatching { counter = 7 }.isSuccess)
+    println(consume { array[0] = 7 })
+    println(consume { numbers.add(11) })
+    println(consume { counter++ })
+    println(consume { if (counter == 8) numbers[0] = 3 else numbers.add(9) })
+    println(numbers)
+    println(array.toList())
+    println(words.toList())
+    println(map)
+    println(cell.current)
+    println(counter)
+}

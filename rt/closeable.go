@@ -10,3 +10,7 @@ type AutoCloseable interface {
 type Closeable interface {
 	AutoCloseable
 }
+
+type CloseAction func()
+
+func (f CloseAction) Close() { f() }

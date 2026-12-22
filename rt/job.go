@@ -1,10 +1,15 @@
 package rt
 
-import "context"
+import (
+	"context"
+	"sync"
+)
 
 // Job is `kotlinx.coroutines.Job` (ADR-0029, P-28): a launched coroutine. It is an interface so that a `*Deferred[T]` is a Job too, as in Kotlin
 // (`joinAll(job, deferred)`, a `List<Job>` of both); `nil` is null.
 type Job interface {
+	context.Context
+	Start() bool
 	// Join waits for the coroutine and its children to end; it does not throw the coroutine's failure (the scope does). It throws a CancellationException
 	// when ctx, the context of the caller, is cancelled first.
 	Join(ctx context.Context)
@@ -66,6 +71,9 @@ func (j *job) run(body func(c *Scope)) {
 
 // Launch is `launch { block }` (P-28): block runs on a new goroutine as a child of the scope, which does not end before it has. The Job is its handle.
 func (s *Scope) Launch(block func(ctx context.Context, s *Scope)) Job {
+	if s.managed() {
+		return launchTask(s, nil, block)
+	}
 	j := &job{}
 	j.start(s, false)
 	go j.run(func(c *Scope) { block(c.ctx, c) })
@@ -92,13 +100,31 @@ func (j *job) wait(ctx context.Context) {
 	}
 }
 
-func (j *job) Join(ctx context.Context) { j.wait(ctx) }
+func (j *job) Join(ctx context.Context) {
+	j.Start()
+	if f, ok := ctx.(*Frame); ok {
+		if j.IsCompleted() {
+			ThrowIfCancelled(f.Context)
+			return
+		}
+		j.awaitFrame(f, nil)
+		return
+	}
+	j.wait(ctx)
+}
 
-func (j *job) Cancel() { j.scope.cancel(NewCancellationException(Ptr("Job was cancelled"), nil)) }
+func (j *job) Cancel() {
+	cause := contextCancellation(j.scope.ctx, "Job was cancelled", nil)
+	if j.scope.task != nil {
+		j.scope.task.cancel(cause)
+		return
+	}
+	j.scope.cancel(cause)
+}
 
 func (j *job) CancelAndJoin(ctx context.Context) {
 	j.Cancel()
-	j.wait(ctx)
+	j.Join(ctx)
 }
 
 func (j *job) IsCompleted() bool {
@@ -110,7 +136,9 @@ func (j *job) IsCompleted() bool {
 	}
 }
 
-func (j *job) IsActive() bool { return !j.IsCompleted() && j.scope.ctx.Err() == nil }
+func (j *job) IsActive() bool {
+	return !j.pendingStart() && !j.IsCompleted() && j.scope.ctx.Err() == nil
+}
 
 func (j *job) IsCancelled() bool {
 	if j.IsCompleted() {
@@ -121,6 +149,26 @@ func (j *job) IsCancelled() bool {
 
 // JoinAll is `joinAll(jobs)`: Join of each, in order.
 func JoinAll(ctx context.Context, jobs ...Job) {
+	if _, ok := ctx.(*Frame); ok && len(jobs) > 0 {
+		// The Kotlin implementation joins in order. In particular a later
+		// LAZY job must not start before the preceding job finishes.
+		MachineUnit(ctx, func(f *Frame) {
+			i := 0
+			var next func()
+			next = func() {
+				if i == len(jobs) {
+					f.End()
+					return
+				}
+				job := jobs[i]
+				i++
+				job.Join(f)
+				f.Then(1, next)
+			}
+			next()
+		})
+		return
+	}
 	for _, j := range jobs {
 		j.Join(ctx)
 	}
@@ -135,8 +183,13 @@ type Deferred[T any] struct {
 	value T
 }
 
+func (d *Deferred[T]) storeResult(value any) { d.value = frameValue[T](value) }
+
 // Async is `async { block }` (P-28): like Launch, with a result that Await gives. Its failure also fails the scope that launched it, except in a supervisor.
 func Async[T any](s scoper, block func(ctx context.Context, s *Scope) T) *Deferred[T] {
+	if s.scope().managed() {
+		return asyncTask(s.scope(), nil, block)
+	}
 	d := &Deferred[T]{}
 	d.start(s.scope(), true)
 	go d.run(func(c *Scope) { d.value = block(c.ctx, c) })
@@ -154,6 +207,15 @@ func AsyncUnit(s scoper, block func(ctx context.Context, s *Scope)) *Deferred[st
 // Await is `await()`: the result, or the exception that the coroutine failed with (the same object) or a CancellationException when it was cancelled;
 // a CancellationException too when ctx, the caller's context, is cancelled while it waits.
 func (d *Deferred[T]) Await(ctx context.Context) T {
+	d.Start()
+	if f, ok := ctx.(*Frame); ok {
+		if d.IsCompleted() {
+			return d.GetCompleted()
+		}
+		d.awaitFrame(f, func() any { return d.value })
+		var zero T
+		return zero
+	}
 	d.wait(ctx)
 	if d.outcome != nil {
 		panic(d.outcome)
@@ -163,7 +225,36 @@ func (d *Deferred[T]) Await(ctx context.Context) T {
 
 // AwaitAll is `awaitAll(deferreds)`: the results in order; the first failure is thrown.
 func AwaitAll[T any](ctx context.Context, deferreds ...*Deferred[T]) []T {
+	return awaitAll[T](ctx, deferreds)
+}
+
+func awaitAll[T any, D DeferredRef[T]](ctx context.Context, deferreds []D) []T {
 	out := make([]T, len(deferreds))
+	if f, ok := ctx.(*Frame); ok && len(out) > 0 {
+		ThrowIfCancelled(ctx)
+		w := f.pause(true)
+		w.immediate = true
+		var mu sync.Mutex
+		left := len(deferreds)
+		for i, d := range deferreds {
+			d.Start()
+			w.onDispose(d.base().listen(func(r outcome) {
+				if r.failure != nil {
+					w.resolve(nil, r.failure)
+					return
+				}
+				mu.Lock()
+				out[i] = d.GetCompleted()
+				left--
+				last := left == 0
+				mu.Unlock()
+				if last {
+					w.resolve(out, nil)
+				}
+			}))
+		}
+		return nil
+	}
 	for i, d := range deferreds {
 		out[i] = d.Await(ctx)
 	}

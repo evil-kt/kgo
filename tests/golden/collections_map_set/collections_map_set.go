@@ -5,7 +5,7 @@ package main
 import (
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line collections_map_set.kt:3:1

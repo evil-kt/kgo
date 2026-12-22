@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line mutex.kt:6:9

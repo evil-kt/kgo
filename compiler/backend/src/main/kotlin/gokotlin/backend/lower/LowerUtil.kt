@@ -81,7 +81,7 @@ internal class IrKit(private val ctx: GoktContext) {
         compare.arguments[1] = r
         val call = IrCallImpl(at.startOffset, at.endOffset, b.booleanType, fn, 0, op.origin, null)
         call.arguments[0] = compare
-        call.arguments[1] = IrConstImpl(at.startOffset, at.endOffset, b.intType, IrConstKind.Int, 0)
+        call.arguments[1] = makeConst(at.startOffset, at.endOffset, b.intType, IrConstKind.Int, 0)
         return call
     }
 
@@ -102,7 +102,7 @@ internal class IrKit(private val ctx: GoktContext) {
         return w
     }
 
-    fun bool(v: Boolean, at: IrElement): IrExpression = IrConstImpl(at.startOffset, at.endOffset, b.booleanType, IrConstKind.Boolean, v)
+    fun bool(v: Boolean, at: IrElement): IrExpression = makeConst(at.startOffset, at.endOffset, b.booleanType, IrConstKind.Boolean, v)
 
     fun read(v: IrVariable, at: IrElement): IrExpression = IrGetValueImpl(at.startOffset, at.endOffset, v.type, v.symbol, null)
 

@@ -185,7 +185,7 @@ class InlinedConstantConditions : GoktLowering {
         }
 
         private fun made(at: IrExpression, v: Boolean): IrExpression {
-            val c = IrConstImpl(at.startOffset, at.endOffset, ctx.irBuiltIns.booleanType, IrConstKind.Boolean, v)
+            val c = makeConst(at.startOffset, at.endOffset, ctx.irBuiltIns.booleanType, IrConstKind.Boolean, v)
             folded += c
             return c
         }

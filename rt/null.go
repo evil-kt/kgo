@@ -206,7 +206,7 @@ func StrChar(p *rune) string {
 	if p == nil {
 		return "null"
 	}
-	return string(*p)
+	return CharString(*p)
 }
 
 // The Str of the other value types with a direct conversion (P-356): fmt.Sprint would box *p into an interface (one allocation per use, two for a
@@ -319,6 +319,9 @@ func IsNil[T any](x T) bool { return isNullCollection(any(x)) }
 // map is nil too: the null of a `T` instantiated by a nullable collection or array (`List<Int>?`, ADR-0019, P-343).
 func Erase[T any](x T) any {
 	v := any(x)
+	if slice, ok := v.(sliceArgument); ok && !isNilValue(v) {
+		return slice.kotlinSlice()
+	}
 	if o, ok := v.(optValue); ok {
 		return o.optAny()
 	}

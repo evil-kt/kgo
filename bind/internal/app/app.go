@@ -6,13 +6,15 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"go/version"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/bind/internal/load"
-	"github.com/CaspianVahagn/gokotlin/bind/internal/walk"
+	"github.com/evil-kt/kgo/bind/internal/load"
+	"github.com/evil-kt/kgo/bind/internal/model"
+	"github.com/evil-kt/kgo/bind/internal/walk"
 )
 
 // Exit codes.
@@ -35,6 +37,7 @@ func Run(args, env []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", ".", "module directory packages are resolved in")
 	tags := fs.String("tags", "", "comma separated Go build tags (go build -tags) that select the files of the packages")
+	native := fs.Bool("native", false, "include source positions, native type and method information")
 	out := fs.String("out", "", "output directory for <pkg>.json files")
 	if err := fs.Parse(args); err != nil {
 		return ExitUsage
@@ -52,8 +55,27 @@ func Run(args, env []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return ExitError
 	}
-	for _, p := range pkgs {
-		data, err := Marshal(walk.Package(p))
+	var models []*model.Package
+	if *native {
+		models = walk.NativePackages(pkgs)
+	}
+	for i, p := range pkgs {
+		var api *model.Package
+		if !*native {
+			api = walk.Package(p)
+		} else {
+			api = models[i]
+			// The same binary can target several installed SDKs.
+			if root := os.Getenv("GOROOT"); filepath.IsAbs(root) {
+				if data, e := os.ReadFile(filepath.Join(root, "VERSION")); e == nil {
+					name, _, _ := strings.Cut(string(data), "\n")
+					if lang := version.Lang(strings.TrimSpace(name)); lang != "" {
+						api.GoVersion = lang
+					}
+				}
+			}
+		}
+		data, err := Marshal(api)
 		if err == nil {
 			err = os.WriteFile(filepath.Join(*out, FileName(p.PkgPath)), data, 0o644)
 		}

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_nullable_vararg.kt:4:1

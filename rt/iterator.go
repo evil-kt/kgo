@@ -1,5 +1,7 @@
 package rt
 
+import "reflect"
+
 // Iterator is Kotlin's kotlin.collections.Iterator<T> (S3-19): the Go interface of the methods `HasNext()` and `Next()` that a class of the
 // user's code implements (`next()` and `hasNext()` of the Kotlin class). A `for` loop over an iterator calls them.
 type Iterator[T any] interface {
@@ -146,3 +148,71 @@ func (it *widenedIterator[S, T]) Next() S { return Widen[S](it.src.Next()) }
 func (it *widenedIterator[S, T]) String() string { return ToString(it.src) }
 
 func (it *widenedIterator[S, T]) viewSource() any { return it.src }
+
+// IteratorOf preserves the actual representation after Kotlin has inlined
+// a callback returning an Iterable. A concrete List may still be a slice.
+func IteratorOf[T any](source any) Iterator[T] {
+	switch s := source.(type) {
+	case []T:
+		return SliceIterable[T](s).Iterator()
+	case *[]T:
+		return PtrIterable(s).Iterator()
+	case Iterable[T]:
+		return s.Iterator()
+	case Iterator[T]:
+		return s
+	default:
+		return widenedElements[T](source)
+	}
+}
+
+func ArrayIterator[T any](xs []T) Iterator[T] { return SliceIterable[T](xs).Iterator() }
+
+// Fallback for a covariantly widened collection or set.
+func widenedElements[T any](source any) Iterator[T] {
+	if erased, ok := source.(iterableView); ok {
+		return WidenIterator[T](erased.erasedIterator())
+	}
+	v := reflect.ValueOf(source)
+	if v.Kind() == reflect.Pointer && !v.IsNil() {
+		v = v.Elem()
+	}
+	if v.IsValid() && v.Kind() == reflect.Map {
+		keys := v.MapKeys()
+		values := make([]T, len(keys))
+		for i, k := range keys {
+			values[i] = Widen[T](k.Interface())
+		}
+		return ArrayIterator(values)
+	}
+	if v.IsValid() && (v.Kind() == reflect.Slice || v.Kind() == reflect.Array) {
+		values := make([]T, v.Len())
+		for i := range values {
+			values[i] = Widen[T](v.Index(i).Interface())
+		}
+		return ArrayIterator(values)
+	}
+	panic(NewIllegalArgumentException(Ptr("Receiver does not implement Iterable"), nil))
+}
+
+// IteratorLike expresses the part of Iterator<*> that has one Go
+// signature for all element types. A next call through such a bound
+// erases its result only at this boundary.
+type IteratorLike interface{ HasNext() bool }
+
+func ErasedNext(it IteratorLike) any {
+	if e, ok := it.(interface{ erasedNext() any }); ok {
+		return e.erasedNext()
+	}
+	if common, ok := it.(Iterator[any]); ok {
+		return common.Next()
+	}
+	// Kotlin-defined and externally bound iterators can return an
+	// arbitrary instantiated type. Preserve the same receiver.
+	method := reflect.ValueOf(it).MethodByName("Next")
+	if !method.IsValid() {
+		panic(NewClassCastException(Ptr("Expected Iterator"), nil))
+	}
+	return Erase(method.Call(nil)[0].Interface())
+}
+func (c *Cursor[T]) erasedNext() any { return Erase(c.Next()) }

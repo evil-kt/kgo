@@ -1,1 +1,0 @@
--- the app has a directory of the same name: it is not the library's

@@ -971,7 +971,7 @@ private class FunctionPass(private val fn: IrFunction, private val ctx: GoktCont
                 is IrFunctionExpression -> by
                 is IrCall -> by.deepCopyWithSymbols()
                 is IrConstructorCall -> by.deepCopyWithSymbols()
-                is IrConst -> IrConstImpl(s, e, by.type, by.kind, by.value)
+                is IrConst -> makeConst(s, e, by.type, by.kind, by.value)
                 is IrGetValue -> IrGetValueImpl(s, e, by.type, by.symbol, null)
                 is IrTypeOperatorCall -> by.deepCopyWithSymbols()
                 else -> IrGetObjectValueImpl(s, e, by.type, (by as IrGetObjectValue).symbol)
@@ -1088,7 +1088,10 @@ private class FunctionPass(private val fn: IrFunction, private val ctx: GoktCont
     /** True when [e] cannot complete by its structure (a `when` that was typed `Nothing` whose branches all end is exhaustive). */
     private fun ends(e: IrExpression): Boolean = when (e) {
         is IrContainerExpression -> (e.statements.lastOrNull() as? IrExpression)?.let(::ends) == true
-        is IrWhen -> e.branches.isNotEmpty() && e.branches.all { ends(it.result) }
+        // An inlined trailing assertion can be a Unit-valued if without
+        // an else. Its sole branch throws, but the false path falls through.
+        is IrWhen -> e.branches.isNotEmpty() &&
+            (e.type.isNothing() || e.branches.last() is IrElseBranch) && e.branches.all { ends(it.result) }
         is IrTry -> ends(e.tryResult) && e.catches.all { ends(it.result) }
         else -> cannotComplete(e)
     }
@@ -1135,7 +1138,12 @@ private class FunctionPass(private val fn: IrFunction, private val ctx: GoktCont
         }
 
         val tmp = if (wantValue) temp(type, s, e) else null
+        var hasResult = false
         fun assign(v: IrExpression, out: MutableList<IrStatement>) {
+            // An inlined lambda may exit the caller before the assignment.
+            // Keep that jump in statement position so enclosing finally blocks see it.
+            if (cannotComplete(v)) { out += v; return }
+            hasResult = true
             if (tmp != null) out += IrSetValueImpl(v.startOffset, v.endOffset, b.unitType, tmp.symbol, v, null) else effect(out, v)
         }
         // tail position: the last statement, or the last of the branches of a trailing `if` / `when`, or the end of the body and of each catch of a trailing `try`
@@ -1187,11 +1195,17 @@ private class FunctionPass(private val fn: IrFunction, private val ctx: GoktCont
         }
         for (i in body.indices) body[i] = body[i].transform(jump, null) as IrStatement
 
+        // No branch reaches the result read. A trailing read would hide the
+        // terminating try from statement lowering and create a spurious Unit.
+        if (tmp != null && !hasResult && !needsJump &&
+            (body.lastOrNull() as? IrExpression)?.let(::cannotComplete) == true) {
+            return IrBlockImpl(s, e, b.nothingType, null, body)
+        }
         val out = ArrayList<IrStatement>()
         if (tmp != null) out += tmp
         if (needsJump) {
             if (body.lastOrNull()?.let { it is IrExpression && cannotComplete(it) } != true) body += IrBreakImpl(s, e, b.nothingType, loop)
-            loop.condition = IrConstImpl(s, e, b.booleanType, IrConstKind.Boolean, true)
+            loop.condition = makeConst(s, e, b.booleanType, IrConstKind.Boolean, true)
             loop.body = IrBlockImpl(s, e, b.unitType, null, body)
             out += loop
         } else if (wantValue && hasDecls) {

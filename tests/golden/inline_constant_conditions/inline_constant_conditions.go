@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line inline_constant_conditions.kt:12:1

@@ -62,7 +62,7 @@ internal object ScopeClashes {
             override fun visitWhileLoop(loop: IrWhileLoop) {
                 val body = loop.body as? IrContainerExpression
                 val header = when (loop.origin) {
-                    GoktOrigins.RANGE_VALUE, GoktOrigins.RANGE_KEY -> 1
+                    GoktOrigins.RANGE_VALUE, GoktOrigins.RANGE_ENTRY, GoktOrigins.RANGE_KEY -> 1
                     GoktOrigins.RANGE_PAIR -> 2
                     else -> 0
                 }

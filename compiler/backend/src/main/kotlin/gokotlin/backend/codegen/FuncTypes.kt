@@ -18,7 +18,7 @@ import org.jetbrains.kotlin.ir.types.isMarkedNullable
  */
 object FuncTypes {
     private val FUNCTION = Regex("kotlin\\.(reflect\\.K)?Function(\\d+)")
-    private val SUSPEND_FUNCTION = Regex("kotlin\\.coroutines\\.SuspendFunction(\\d+)")
+    private val SUSPEND_FUNCTION = Regex("kotlin\\.(?:coroutines\\.SuspendFunction|reflect\\.KSuspendFunction)(\\d+)")
     private val SUSPEND_REFERENCE = Regex("kotlin\\.reflect\\.KSuspendFunction(\\d+)")
 
     /** True for `kotlin.FunctionN` / `kotlin.reflect.KFunctionN`, the owners of the `invoke` that a call `f(x)` resolves to. */

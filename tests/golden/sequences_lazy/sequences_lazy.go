@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line sequences_lazy.kt:2:1

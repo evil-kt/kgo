@@ -221,3 +221,26 @@ func Wrapped(v any) (int, error) {
 	}
 	return 1, nil
 }
+
+// Interface dispatch through receiver storage can be opaque without any
+// evidence of writing through the original argument.
+type Dispatch struct{ item, other any }
+
+func (d *Dispatch) run() {
+	if s, ok := d.item.(fmt.Stringer); ok {
+		_ = s.String()
+	}
+}
+
+func (d *Dispatch) Call(v any)  { d.item = v; d.run() }
+func (d *Dispatch) Other(v any) { d.other = v; d.run() }
+
+func Reflected(v any) {
+	if s, ok := reflect.TypeAssert[fmt.Stringer](reflect.ValueOf(v)); ok {
+		_ = s.String()
+	}
+}
+func OnlyAssert(v any) bool {
+	_, ok := reflect.TypeAssert[fmt.Stringer](reflect.ValueOf(v))
+	return ok
+}

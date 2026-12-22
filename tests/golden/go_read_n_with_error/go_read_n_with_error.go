@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing/iotest"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_read_n_with_error.kt:17:1

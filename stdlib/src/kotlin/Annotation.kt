@@ -4,14 +4,18 @@ public interface Annotation
 
 public annotation class ExtensionFunctionType
 
-// Kotlin's targets except EXPRESSION (a `@Suppress` on an expression: Q838) and TYPE / TYPEALIAS
+@Retention(AnnotationRetention.SOURCE)
 @Target(
-    AnnotationTarget.FILE, AnnotationTarget.CLASS, AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY, AnnotationTarget.VALUE_PARAMETER,
+    AnnotationTarget.EXPRESSION, AnnotationTarget.TYPE, AnnotationTarget.TYPEALIAS, AnnotationTarget.TYPE_PARAMETER,
+    AnnotationTarget.ANNOTATION_CLASS, AnnotationTarget.FILE, AnnotationTarget.CLASS, AnnotationTarget.FUNCTION,
+    AnnotationTarget.PROPERTY, AnnotationTarget.VALUE_PARAMETER,
     AnnotationTarget.LOCAL_VARIABLE, AnnotationTarget.CONSTRUCTOR, AnnotationTarget.PROPERTY_GETTER, AnnotationTarget.PROPERTY_SETTER, AnnotationTarget.FIELD,
 )
 public annotation class Suppress(vararg val names: String)
 
-public annotation class Deprecated(val message: String, val level: DeprecationLevel = DeprecationLevel.WARNING)
+public annotation class ReplaceWith(val expression: String, vararg val imports: String)
+
+public annotation class Deprecated(val message: String, val replaceWith: ReplaceWith = ReplaceWith(""), val level: DeprecationLevel = DeprecationLevel.WARNING)
 
 public enum class DeprecationLevel { WARNING, ERROR, HIDDEN }
 
@@ -41,3 +45,37 @@ public annotation class PublishedApi
  */
 @Target(AnnotationTarget.TYPE)
 public annotation class ParameterName(val name: String)
+
+public annotation class SinceKotlin(val version: String)
+public annotation class DeprecatedSinceKotlin(val warningSince: String = "", val errorSince: String = "", val hiddenSince: String = "")
+
+@Target(AnnotationTarget.ANNOTATION_CLASS)
+@Retention(AnnotationRetention.BINARY)
+public annotation class RequiresOptIn(val message: String = "", val level: Level = Level.ERROR) {
+    public enum class Level { WARNING, ERROR }
+}
+@Target(AnnotationTarget.CLASS, AnnotationTarget.ANNOTATION_CLASS, AnnotationTarget.PROPERTY,
+        AnnotationTarget.LOCAL_VARIABLE, AnnotationTarget.VALUE_PARAMETER, AnnotationTarget.CONSTRUCTOR,
+        AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY_GETTER, AnnotationTarget.PROPERTY_SETTER,
+        AnnotationTarget.EXPRESSION, AnnotationTarget.FILE, AnnotationTarget.TYPEALIAS)
+@Retention(AnnotationRetention.SOURCE)
+public annotation class OptIn(vararg val markerClass: kotlin.reflect.KClass<out Annotation>)
+public annotation class SubclassOptInRequired(vararg val markerClass: kotlin.reflect.KClass<out Annotation>)
+@RequiresOptIn(level = RequiresOptIn.Level.WARNING)
+public annotation class ExperimentalUnsignedTypes
+@RequiresOptIn(level = RequiresOptIn.Level.WARNING)
+public annotation class ExperimentalStdlibApi
+@RequiresOptIn(level = RequiresOptIn.Level.WARNING)
+public annotation class ExperimentalMultiplatform
+public annotation class BuilderInference
+public annotation class ConsistentCopyVisibility
+public annotation class ExposedCopyVisibility
+public annotation class IgnorableReturnValue
+public annotation class MustUseReturnValues
+public annotation class ExperimentalContextParameters
+public annotation class ExperimentalCollectionLiteralsApi
+public annotation class ExperimentalValueClassesApi
+public annotation class ExperimentalVersionOverloading
+public annotation class ExperimentalSubclassOptIn
+public annotation class WillBecomeValue
+public annotation class ContextFunctionTypeParams(val count: Int)

@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line tsub_test.kt:10:1

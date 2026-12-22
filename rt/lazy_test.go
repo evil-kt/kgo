@@ -3,6 +3,7 @@ package rt
 import (
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestLazyGet(t *testing.T) {
@@ -195,5 +196,29 @@ func TestLazyThreadSafetyModeOrdinals(t *testing.T) {
 				t.Fatalf("String() = %q, want %q", got, c.name)
 			}
 		})
+	}
+}
+
+func TestLazyPublicationRacingInitializers(t *testing.T) {
+	entered := make(chan struct{}, 2)
+	gate := make(chan int, 2)
+	result := make(chan int, 2)
+	l := NewLazyMode(LazyThreadSafetyModePublication, func() int { entered <- struct{}{}; return <-gate })
+	for range 2 {
+		go func() { result <- l.Get() }()
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-time.After(3 * time.Second):
+			close(gate)
+			t.Fatal("publication serialized its initializers")
+		}
+	}
+	gate <- 17
+	gate <- 42
+	a, b := <-result, <-result
+	if a != b || l.Get() != a || !l.IsInitialized() {
+		t.Fatalf("inconsistent published values: %d %d", a, b)
 	}
 }

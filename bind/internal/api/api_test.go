@@ -183,7 +183,7 @@ p: func Visible()
 
 func TestDumpForeignPackages(t *testing.T) {
 	dir := writeModule(t, map[string]string{
-		"go.mod": "module example.com/lib\n\ngo 1.26\n\nrequire (\n\tgithub.com/CaspianVahagn/gokotlin/rt v1.2.3 // indirect\n)\n",
+		"go.mod": "module example.com/lib\n\ngo 1.26\n\nrequire (\n\tgithub.com/evil-kt/kgo/rt v1.2.3 // indirect\n)\n",
 		"p/p.go": "package p\n\nimport (\n\t\"net/http\"\n\t\"io\"\n)\n\nfunc Serve(w http.ResponseWriter, r io.Reader) {}\n",
 	})
 	s, err := Dump(dir, testEnv(), nil)
@@ -194,7 +194,7 @@ func TestDumpForeignPackages(t *testing.T) {
 		t.Errorf("got %s", got)
 	}
 	header := strings.Join(s.Header, "\n")
-	for _, w := range []string{"# rt github.com/CaspianVahagn/gokotlin/rt v1.2.3", "# uses http = net/http", "# uses io = io"} {
+	for _, w := range []string{"# rt github.com/evil-kt/kgo/rt v1.2.3", "# uses http = net/http", "# uses io = io"} {
 		if !strings.Contains(header, w) {
 			t.Errorf("header lacks %q:\n%s", w, header)
 		}
@@ -202,7 +202,7 @@ func TestDumpForeignPackages(t *testing.T) {
 }
 
 func TestRequiredVersion(t *testing.T) {
-	const m = "github.com/CaspianVahagn/gokotlin/rt"
+	const m = "github.com/evil-kt/kgo/rt"
 	for _, c := range []struct{ gomod, want string }{
 		{"module x\nrequire " + m + " v0.1.0\n", "v0.1.0"},
 		{"module x\nrequire (\n\tother v1.0.0\n\t" + m + " v0.2.0 // indirect\n)\n", "v0.2.0"},

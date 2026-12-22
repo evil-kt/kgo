@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+KGO_HOME=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+. "$KGO_HOME/activate"
+exec go "$@"

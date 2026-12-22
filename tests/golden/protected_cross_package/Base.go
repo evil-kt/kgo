@@ -2,7 +2,7 @@
 
 package base
 
-import "github.com/CaspianVahagn/gokotlin/rt"
+import "github.com/evil-kt/kgo/rt"
 
 //line ../Base.kt:4:1
 type Config interface {

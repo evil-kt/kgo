@@ -1,0 +1,11 @@
+{
+  "protocol": 1,
+  "id": "kotlin.go",
+  "version": "0.5.0",
+  "executable": "bin/amigo-kotlin",
+  "allowReplace": true,
+  "metadata": {
+    "extensions": ["kt"],
+    "capabilities": ["ami:stable:1.0"]
+  }
+}

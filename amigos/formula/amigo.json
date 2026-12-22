@@ -1,0 +1,22 @@
+{
+  "protocol": 1,
+  "id": "formula",
+  "version": "0.1.0",
+  "executable": "amigo.py",
+  "metadata": {
+    "extensions": ["formula"],
+    "capabilities": [
+      "ami:stable:1.0",
+      "go.exports:stable:1.0",
+      "go.exports:stable:2.0"
+    ],
+    "services": {
+      "go.exports": {
+        "transport": "stdio",
+        "program": "amigo.py",
+        "args": ["--exports"],
+        "versions": [1, 2]
+      }
+    }
+  }
+}

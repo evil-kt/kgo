@@ -9,13 +9,15 @@ import gokotlin.internal.GoIntrinsic
 // variable and used as a collection is reported as unsupported. Generated once from a table per element type; edit by hand from here on.
 
 /** Marker: ForLoopsLowering replaces `progressionCount(a..b)` by the number of elements of the range written there ([rangeLen], or a constant); the capacity hint of `map` and `toList`. */
+@GoIntrinsic("\$0.Hint()")
 public fun progressionCount(p: IntProgression): Int
+@GoIntrinsic("\$0.Hint()")
 public fun progressionCount(p: LongProgression): Int
 
 /** `rt.RangeLen`: the number of elements from [first] to [last] by [step] (negative: downwards), 0 when empty. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.RangeLen(\$0, \$1, \$2)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.RangeLen(\$0, \$1, \$2)")
 public fun rangeLen(first: Int, last: Int, step: Int): Int
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.RangeLen(\$0, \$1, \$2)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.RangeLen(\$0, \$1, \$2)")
 public fun rangeLen(first: Long, last: Long, step: Long): Int
 
 public inline fun <R> IntProgression.map(transform: (Int) -> R): List<R> {

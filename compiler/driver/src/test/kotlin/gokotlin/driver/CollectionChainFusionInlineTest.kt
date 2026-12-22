@@ -129,7 +129,7 @@ class CollectionChainFusionInlineTest {
         val r = Driver.compile(listOf(src), out, dir)
         assertTrue(r.ok, r.diagnostics.toString())
         go = Files.readAllLines(out.resolve("t.go")).filterNot { it.startsWith("//line") }.joinToString("\n")
-        Files.writeString(out.resolve("go.mod"), "module t\n\ngo 1.26\n\nrequire github.com/CaspianVahagn/gokotlin/rt v0.0.0\n\nreplace github.com/CaspianVahagn/gokotlin/rt => ${repo.resolve("rt")}\n")
+        Files.writeString(out.resolve("go.mod"), "module t\n\ngo 1.26\n\nrequire github.com/evil-kt/kgo/rt v0.0.0\n\nreplace github.com/evil-kt/kgo/rt => ${repo.resolve("rt")}\n")
         val pb = ProcessBuilder("go", "run", ".").directory(out.toFile()).redirectErrorStream(true)
         pb.environment()["GOWORK"] = "off"; pb.environment()["GOFLAGS"] = "-mod=mod"
         val p = pb.start()

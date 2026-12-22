@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line vararg_any_box.kt:7:1

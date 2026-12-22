@@ -1,0 +1,8 @@
+=== RUN   TestLinkedAdapters
+    metadata_test.go:38: direct 0.00 allocations
+    metadata_test.go:38: call 2.00 allocations
+    metadata_test.go:38: callBy 2.00 allocations
+    metadata_test.go:45: cached KClass lookup 1.00 allocations
+--- PASS: TestLinkedAdapters (0.00s)
+PASS
+ok  	reflect.example/goapp	0.010s

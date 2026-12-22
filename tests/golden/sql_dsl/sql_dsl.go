@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line sql_dsl.kt:6:1

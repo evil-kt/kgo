@@ -1,0 +1,34 @@
+{
+  "kotlin-compiler-embeddable-2.5.0.jar": {
+    "path": "org/jetbrains/kotlin/kotlin-compiler-embeddable/2.5.0/kotlin-compiler-embeddable-2.5.0.jar",
+    "sha256": "16f389272d6bfd2a02dde9b2f5b99048de8a55ffa03877accb45ec46fba15b81"
+  },
+  "kotlin-stdlib-2.5.0.jar": {
+    "path": "org/jetbrains/kotlin/kotlin-stdlib/2.5.0/kotlin-stdlib-2.5.0.jar",
+    "sha256": "6163cdd7e635d01bf9f0329f9b4e7f67bb46454497c235e82d129fee470183a7"
+  },
+  "kotlin-build-tools-api-2.5.0.jar": {
+    "path": "org/jetbrains/kotlin/kotlin-build-tools-api/2.5.0/kotlin-build-tools-api-2.5.0.jar",
+    "sha256": "68077e48da6fe8ebcaf03371eb7e0b0103e75256e8a37f57b60fd8e48d3e6b7a"
+  },
+  "kotlin-script-runtime-2.5.0.jar": {
+    "path": "org/jetbrains/kotlin/kotlin-script-runtime/2.5.0/kotlin-script-runtime-2.5.0.jar",
+    "sha256": "a990932c6a7e24c06da8138f1641366f3ccf6b767c79a703c893e4d198789e21"
+  },
+  "kotlin-daemon-embeddable-2.5.0.jar": {
+    "path": "org/jetbrains/kotlin/kotlin-daemon-embeddable/2.5.0/kotlin-daemon-embeddable-2.5.0.jar",
+    "sha256": "68e7b6065b9270e64143b73156898182f9c167c4922ad921d5c1791872a52f8d"
+  },
+  "kotlin-reflect-1.6.10.jar": {
+    "path": "org/jetbrains/kotlin/kotlin-reflect/1.6.10/kotlin-reflect-1.6.10.jar",
+    "sha256": "3277ac102ae17aad10a55abec75ff5696c8d109790396434b496e75087854203"
+  },
+  "kotlinx-coroutines-core-jvm-1.8.0.jar": {
+    "path": "org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.0/kotlinx-coroutines-core-jvm-1.8.0.jar",
+    "sha256": "9860906a1937490bf5f3b06d2f0e10ef451e65b95b269f22daf68a3d1f5065c5"
+  },
+  "annotations-13.0.jar": {
+    "path": "org/jetbrains/annotations/13.0/annotations-13.0.jar",
+    "sha256": "ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478"
+  }
+}

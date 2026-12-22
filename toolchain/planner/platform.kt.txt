@@ -1,0 +1,64 @@
+@file:Suppress("NON_ABSTRACT_FUNCTION_WITH_NO_BODY", "NON_MEMBER_FUNCTION_NO_BODY", "MUST_BE_INITIALIZED", "MUST_BE_INITIALIZED_OR_BE_ABSTRACT")
+package kotlin.go
+
+import gokotlin.internal.GoIntrinsic
+
+interface GoStruct
+
+/** Declaration-only expression for native methods of a Go function type. */
+internal val definedExternally: Nothing
+
+/** A native Go map. A missing key reads as its Go zero value.
+ * Use containsKey to distinguish a missing entry from an explicit zero.
+ */
+class GoMap<K,V> private constructor() {
+    @get:GoIntrinsic("len(\$0)")
+    val size: Int
+
+    @get:GoIntrinsic("\$0 == nil")
+    val isNil: Boolean
+
+    @GoIntrinsic("\$0[\$1]")
+    operator fun get(key: K): V
+
+    @GoIntrinsic("\$2", into = "\$0[\$1]")
+    operator fun set(key: K, value: V)
+
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.HasKey(\$0, \$1)")
+    operator fun contains(key: K): Boolean
+
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.HasKey(\$0, \$1)")
+    fun containsKey(key: K): Boolean
+
+    @GoIntrinsic("delete(\$0, \$1)", statement = true)
+    fun remove(key: K)
+
+    @GoIntrinsic("clear(\$0)", statement = true)
+    fun clear()
+
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.FromGoMap(\$0)")
+    fun asMutableMap(): MutableMap<K,V>
+}
+
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.ToGoMap(\$0)")
+fun <K,V> MutableMap<K,V>.asGoMap(): GoMap<K,V>
+
+// These Go pointees have different widths than the Kotlin transport types.
+// Keep the pointer itself live and convert at the load or store only.
+class Int32Ptr private constructor() {
+    @get:GoIntrinsic("int(*\$0)")
+    @set:GoIntrinsic("int32(\$1)", into = "*\$0")
+    var value: Int
+}
+
+class UInt32Ptr private constructor() {
+    @get:GoIntrinsic("uint(*\$0)")
+    @set:GoIntrinsic("uint32(\$1)", into = "*\$0")
+    var value: UInt
+}
+
+class UintptrPtr private constructor() {
+    @get:GoIntrinsic("uint64(*\$0)")
+    @set:GoIntrinsic("uintptr(\$1)", into = "*\$0")
+    var value: ULong
+}

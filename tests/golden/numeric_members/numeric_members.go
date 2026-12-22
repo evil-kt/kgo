@@ -7,7 +7,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line numeric_members.kt:2:1

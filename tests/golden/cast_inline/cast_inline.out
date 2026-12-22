@@ -1,7 +1,7 @@
 as: 3
 as wrong class: ClassCastException *main.Other cannot be cast to Text
 any as: 3
-any as wrong: ClassCastException string cannot be cast to Text
+any as wrong: ClassCastException kotlin.String cannot be cast to Text
 null as: NullPointerException null cannot be cast to non-null type Text
 as? iface: true
 as? iface miss: null

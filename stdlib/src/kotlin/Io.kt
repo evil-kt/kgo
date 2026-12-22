@@ -12,3 +12,8 @@ public fun println()
 
 @GoIntrinsic("fmt.Print")
 public fun print(message: Any?)
+
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.Readln()")
+public fun readln():String
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.ReadlnOrNull()")
+public fun readlnOrNull():String?

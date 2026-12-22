@@ -1,0 +1,21 @@
+fun main() {
+    val bad=Double.NaN
+    println(listOf(3.0, bad, 7.0).max())
+    println(arrayOf(Float.NaN,0f).minOrNull())
+    println(sequenceOf(2.0,3.0,bad).min())
+    val pairs=mapOf(1 to 0.0,2 to -0.0)
+    println(pairs.minOf {it.value}.toBits())
+    println(pairs.maxOf {it.value}.toBits())
+    val a=intArrayOf(3,8,2)
+    println(a.maxOf { if(it==8) Double.NaN else it.toDouble() })
+    println(a.minOf { it.toFloat() })
+    println(a.minOf { it })
+    println("09".maxOf { it.code.toFloat() })
+    println(sequenceOf(42,7).maxOf { it*0.5 })
+    println(emptyList<Double>().minOrNull())
+    println(arrayOf(1,2,4,5).average())
+    println(arrayOf(4.toByte(),9.toByte()).sum())
+    println(arrayOf(1u,UInt.MAX_VALUE).sum())
+    println(sequenceOf(3L,4L).average())
+    println(arrayOf("a","b").maxOf {it})
+}

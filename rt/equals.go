@@ -20,6 +20,7 @@ type Equaler interface {
 // equals does: NaN equals NaN and -0.0 differs from 0.0 (Q105; the primitive `==` of statically typed Double operands stays IEEE). A Go struct value
 // whose type == cannot compare (`slog.Attr`) is equal to one of the same type with the same contents (reflect.DeepEqual, P-270).
 func Equals(a, b any) bool {
+	a, b = unprojected(a), unprojected(b)
 	a, b = unOpt(a), unOpt(b)
 	if isNilValue(a) || isNilValue(b) {
 		return isNilValue(a) && isNilValue(b)
@@ -40,6 +41,9 @@ func Equals(a, b any) bool {
 	}
 	// a Go struct by value that Go cannot compare with == (`slog.Attr`), which Go or Kotlin put into an `any` (P-105, P-270): equal by its contents, so
 	// `xs.contains(attr)` of a `List<Any>` finds the struct that Kotlin stored there
+	if ta.Kind() == reflect.Func {
+		return SameReference(a, b)
+	}
 	if !ta.Comparable() {
 		return ta.Kind() == reflect.Struct && reflect.DeepEqual(a, b)
 	}
@@ -48,7 +52,7 @@ func Equals(a, b any) bool {
 
 // unbox is the value in the box v of a nullable value type (a non-nil pointer to a Kotlin primitive or an enum, `*int` for `Int?`), any other v as it is.
 func unbox(v any) any {
-	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && !rv.IsNil() && isScalarKind(rv.Elem().Kind()) {
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && !rv.IsNil() && (isScalarKind(rv.Elem().Kind()) || isCollectionValueClass(rv.Type().Elem(), rv.Elem().Kind())) {
 		return rv.Elem().Interface()
 	}
 	return v
@@ -58,9 +62,11 @@ func unbox(v any) any {
 func scalarEqual(a, b any) bool {
 	switch reflect.ValueOf(a).Kind() {
 	case reflect.Float64:
-		return math.Float64bits(reflect.ValueOf(a).Float()) == math.Float64bits(reflect.ValueOf(b).Float())
+		aa, bb := reflect.ValueOf(a).Float(), reflect.ValueOf(b).Float()
+		return math.IsNaN(aa) && math.IsNaN(bb) || math.Float64bits(aa) == math.Float64bits(bb)
 	case reflect.Float32:
-		return math.Float32bits(float32(reflect.ValueOf(a).Float())) == math.Float32bits(float32(reflect.ValueOf(b).Float()))
+		aa, bb := reflect.ValueOf(a).Float(), reflect.ValueOf(b).Float()
+		return math.IsNaN(aa) && math.IsNaN(bb) || math.Float32bits(float32(aa)) == math.Float32bits(float32(bb))
 	}
 	return a == b
 }
@@ -79,7 +85,12 @@ func isScalarKind(k reflect.Kind) bool {
 // function or channel type (`type Ids []int` of `value class Ids(val xs: List<Int>)`) with methods on its value (its generated String, HashCode and
 // Equals), so that a pointer to it is the box of a nullable value type (`Ids?`, a `*Ids`) as a `*int` is. An unnamed or method-less slice or map
 // type is no value class, and no box of Kotlin points to one.
+type valueClassMarker interface{ KotlinGoValueClass() }
+
 func isCollectionValueClass(e reflect.Type, k reflect.Kind) bool {
+	if k == reflect.Struct {
+		return e.Implements(reflect.TypeFor[valueClassMarker]())
+	}
 	return (k == reflect.Slice || k == reflect.Map || k == reflect.Func || k == reflect.Chan) && e.NumMethod() > 0
 }
 
@@ -97,6 +108,7 @@ func EqualsRef[T comparable](a, b T) bool {
 // method of a value that has one, and the Kotlin text of the primitive types (a Double prints `5.0`, a Char its character). A class instance
 // without a toString prints `ClassName@hash` as Kotlin does, with the hex of HashCode (the identity hash, the address of the object, so it differs per run).
 func ToString(v any) string {
+	v = unprojected(v)
 	v = unOpt(v)
 	if isNilValue(v) {
 		return "null"
@@ -109,7 +121,7 @@ func ToString(v any) string {
 	case float32:
 		return FormatFloat(x)
 	case rune:
-		return string(x)
+		return CharString(x)
 	case struct{}:
 		return "kotlin.Unit" // Unit as a type argument is struct{} (D9, ADR-0003)
 	}
@@ -157,7 +169,7 @@ func isNilValue(v any) bool {
 		return true
 	}
 	rv := reflect.ValueOf(v)
-	return rv.Kind() == reflect.Pointer && rv.IsNil()
+	return (rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Func) && rv.IsNil()
 }
 
 // unOpt is the value inside an Opt (nil when null), the value that a view such as WidenIterable or PtrIterable shows (P-208, P-215: equals, hashCode
@@ -170,4 +182,29 @@ func unOpt(v any) any {
 		return Unview(o)
 	}
 	return v
+}
+
+// A super call to Any must bypass user overrides, including when the
+// override being implemented calls the default operation.
+func IdentityHash(v any) int {
+	v = originalIdentity(v)
+	if isNilValue(v) {
+		return 0
+	}
+	r := reflect.ValueOf(v)
+	switch r.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return HashLong(int64(r.Pointer()))
+	}
+	return ObjectHash(v)
+}
+func IdentityText(v any) string {
+	if isNilValue(v) {
+		return "null"
+	}
+	t := reflect.TypeOf(v)
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return fmt.Sprintf("%s@%x", className(t), uint32(IdentityHash(v)))
 }

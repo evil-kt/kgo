@@ -7,7 +7,7 @@ import (
 	"goldencase/shapes"
 	"goldencase/zoo"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line Main.kt:12:1

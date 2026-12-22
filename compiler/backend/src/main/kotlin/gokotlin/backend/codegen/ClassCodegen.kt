@@ -119,6 +119,7 @@ interface ClassHost {
 
     /** The spread `*arr` [e] as a Go slice of the vararg element type [elem]: the array itself, or a copy of it where the Go element types differ (P-224); null after a diagnostic. */
     fun spreadAs(e: IrExpression, elem: IrType): GoExpr?
+    fun spreadGroup(e: org.jetbrains.kotlin.ir.expressions.IrVararg, elem: IrType): GoExpr?
 
     /** The local qualifier of the Go package [path] in this file (the import is added). */
     /** The local qualifier of the Go package [path]; [packageName] is its package clause name when the import path does not suggest it (P-103). */
@@ -177,7 +178,10 @@ interface ClassHost {
  * Names come from [GoNaming] (case by visibility, escapes, overload mangling); the receiver is the first letter of the class, and no local of a
  * body is called like it ([GoNaming.receiver]).
  */
-class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
+class ClassCodegen(private val host: ClassHost, private val names: GoNaming,
+    private val sourceTypes: Map<IrClass, IrType> = emptyMap(),
+) {
+    internal var dynamicClasses=false
     private val generics = Generics(host, names)
     private val interfaces = GoInterfaces(host) { recv, p -> selfRead(recv, p) }
 
@@ -210,7 +214,11 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
     fun declare(c: IrClass, decls: MutableList<GoDecl>) {
         val saved = frame
         frame = c.takeIf { names.anonymousObject(it) != null }
-        try { declare0(c, decls) } finally { frame = saved }
+        val first = decls.size
+        try {
+            declare0(c, decls)
+            if (names.referenceProperties) TupleBoundary.members(c, names, decls, first)
+        } finally { frame = saved }
     }
 
     private fun declare0(c: IrClass, decls: MutableList<GoDecl>) {
@@ -221,8 +229,15 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         if (!supported(c)) return
         if (!implementsGoInterfaces(c)) return
         if (c.isValue) { declareValue(c, typeName, decls); return }
-        if (c.kind == ClassKind.INTERFACE) { declareInterface(c, typeName, decls); return }
-        if (c.kind == ClassKind.ENUM_CLASS) { declareEnum(c, typeName, decls); return }
+        if (c.kind == ClassKind.INTERFACE || c.kind == ClassKind.ENUM_CLASS) {
+            if (c.kind == ClassKind.INTERFACE) declareInterface(c, typeName, decls)
+            else declareEnum(c, typeName, decls)
+            if (names.referenceProperties) {
+                for (comp in c.declarations.filterIsInstance<IrClass>())
+                    if (comp.isCompanion) declareCompanion(c, comp, decls)
+            }
+            return
+        }
         val virtual = TypeMapper.isOpenClass(c)
         val sup = superclass(c)
         val structName = if (virtual) names.baseType(c) ?: run { host.unsupported(c, "open class ${c.name} has no Go struct name"); return } else typeName
@@ -240,6 +255,26 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         var tagged = 0
         // an open class is the pair of the struct (data, non-virtual part, `self`) and the interface of its virtual methods (ADR-0002)
         if (sup != null) fields += Field(null, QualifiedName.type(structName(sup) ?: run { host.unsupported(c, "superclass ${sup.name} has no Go struct name"); return }, superArguments(c, sup) ?: return))
+        CollectionBases.base(c)?.let {
+            val base = host.goType(c,it) ?: return
+            val storage = if (names.referenceProperties && TypeMapper.isEntry(it) && base is GoType.Named)
+                GoType.Pointer(GoType.Named(host.importPkg(Templates.RT), "EntryAccess", base.targs)) else base
+            fields += Field(null,storage)
+        }
+        if (c.superTypes.any { it.classFqName?.asString() == "kotlin.random.Random" })
+            fields += Field(null,GoType.Pointer(GoType.Named(host.importPkg(Templates.RT),"Random")))
+        if (c.superTypes.any { it.classFqName?.asString() in TypeMapper.TIME_SOURCES })
+            fields += Field(null,GoType.Pointer(GoType.Named(host.importPkg(Templates.RT),"TimeSource")))
+        c.superTypes.firstOrNull { it.classFqName?.asString()=="kotlin.properties.ObservableProperty" }?.let {
+            fields += Field(null,host.goType(c,it) ?: return)
+        }
+        CoroutineBaseMethods.argument(c)?.let { item ->
+            fields += Field(null, GoType.Pointer(GoType.Named(host.importPkg(Templates.RT), "CoroutineBase", listOf(item))))
+        }
+        val jobDelegate = if (names.referenceProperties) JobDelegation.find(c) else null
+        if (jobDelegate != null) fields += Field(null, host.goType(c,jobDelegate.type) ?: return)
+        if (TypeMapper.isContextElement(c))
+            fields += Field(null, GoType.Named(host.importPkg(Templates.RT),"ContextElementBase"))
         // a stdlib exception as the superclass: embed the struct of `rt` (ADR-0006)
         exceptionSuper(c)?.let { fields += Field(null, GoType.Named(host.importPkg(Templates.RT), TypeMapper.exceptionName(it)!! + "Base")) }
         if (virtual) fields += Field("self", GoType.Named(null, typeName, generics.selfArguments(c)))
@@ -252,10 +287,11 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         fun abstractMember(f: IrSimpleFunction) {
             if (f.typeParameters.isNotEmpty()) { host.unsupported(f, genericMember(f)); failed = true } else virtualMember(f)
         }
-        for (d in c.declarations) when (d) {
+        val declarations = if (jobDelegate == null) c.declarations else c.declarations.filterNot(jobDelegate::provided)
+        for (d in declarations) when (d) {
             is IrProperty -> {
                 if (!d.isFakeOverride) {
-                    if (d.isDelegated && d.backingField?.let { TypeMapper.isLazy(it.type) } != true) { host.unsupported(d, "delegated property ${d.name} by something other than lazy (S3-16: only `by lazy`; observable, map and getValue/setValue delegates are not supported)"); failed = true; continue }
+                    if (!names.referenceProperties && d.isDelegated && d.backingField?.let { TypeMapper.isLazy(it.type) } != true) { host.unsupported(d, "delegated property ${d.name} by something other than lazy (S3-16: only `by lazy`; observable, map and getValue/setValue delegates are not supported)"); failed = true; continue }
                     if (names.isEmbedded(d)) {
                         embeddedField(c, d)?.let { fields += it } ?: run { failed = true }
                         continue
@@ -282,7 +318,7 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             }
             is IrConstructor -> if (!constructor(c, d, typeName, recv, ctors, tps)) failed = true
             // the delegate of `I by b` is a field of its own (S3-16): the methods of I are forwarded to it by the IR bodies (DELEGATED_MEMBER)
-            is IrField -> if (d.origin == IrDeclarationOrigin.DELEGATE) {
+            is IrField -> if (d.origin == IrDeclarationOrigin.DELEGATE || d.origin == GoktOrigins.OUTER_RECEIVER) {
                 val type = host.goType(d, d.type)
                 if (type == null) failed = true else fields += Field(delegateField(d), type)
             }
@@ -295,6 +331,7 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             else -> {}
         }
         if (failed) return
+        CovariantClasses.install(c,recv,self,host,names,fields,members)
         if (classKeys.isNotEmpty() && tagged == 0) host.warn(c, "@GoTags on class ${c.name} has no effect: it has no public property that is a field")
         // the erased interface of a star-projected class (Q113): its methods are on the struct, and on the interface of an open class, which is what a value of it holds
         val erasedDecls = ArrayList<GoDecl>()
@@ -309,23 +346,79 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
                 // P-209: `abstract class Shapes : Iterable<Shape>` that leaves `iterator()` to its subclasses: the interface has the method all the same
                 (if (c.declarations.none { it is IrSimpleFunction && names.method(it) == null && StdlibMembers.inheritedIteratorName(it) != null }) emptyList()
                 else c.superTypes.filter { TypeMapper.isIterable(it) || TypeMapper.isIterator(it) }.map { t -> host.goType(c, t) ?: return })
+            // A non-virtual generic function on an open base is still
+            // static. Its package function obtains the base receiver via
+            // the sealed method set, preserving virtual calls on this.
+            if (names.referenceProperties && c.declarations.filterIsInstance<IrSimpleFunction>().any {
+                    !it.isFakeOverride && it.modality == Modality.FINAL && it.typeParameters.isNotEmpty()
+                }) {
+                val accessor = names.marker(c) + "_receiver"
+                val signature = Signature(results=listOf(Param(null,self)))
+                val at = host.pos(c)
+                vmethods += Method(accessor,signature)
+                members += FuncDecl(Receiver(recv,self),accessor,sig=signature,
+                    body=Block(listOf(Return(listOf(Ident(recv,at)),at)),at),pos=at)
+            }
             val marker = names.marker(c)
-            decls += TypeDecl(typeName, tparams = tps, type = GoType.Interface(listOf(Method(marker, Signature())) + vmethods, embeds), pos = host.pos(c), doc = host.doc(c))
+            val threadElement = ThreadContextMethods.elementType(c)
+            val bases = when {
+                threadElement != null -> embeds + GoType.Named(host.importPkg(Templates.RT),threadElement)
+                TypeMapper.isContextElement(c) -> embeds + TypeMapper.contextType()
+                else -> embeds
+            }
+            decls += TypeDecl(typeName, tparams = tps, type = GoType.Interface(listOf(Method(marker, Signature())) + vmethods, bases), pos = host.pos(c), doc = host.doc(c))
             decls += TypeDecl(structName, tparams = tps, type = GoType.Struct(fields), pos = host.pos(c))
             decls += ctors
             decls += FuncDecl(Receiver(recv, self), marker, sig = Signature(), body = Block(emptyList(), host.pos(c)), pos = host.pos(c))
             selfDecls(c, tps, recv, self, structName, typeName)?.let { decls += it }
         } else {
+            // Go can reuse one address for every zero-size allocation. Give empty
+            // reference classes a byte so distinct Kotlin instances stay distinct.
+            if (names.referenceProperties && fields.isEmpty()) fields += Field("_", GoType.Named(null, "byte"))
             // the name the user sees of an object is its value: the KDoc is there ([objectInstance])
             decls += TypeDecl(typeName, tparams = tps, type = GoType.Struct(fields), pos = host.pos(c), doc = if (c.kind == ClassKind.OBJECT) emptyList() else host.doc(c))
             decls += ctors
+        }
+        // A pointer field may hold an interned empty list or a fixed-size
+        // array. Give encoding/json a fresh destination only for properties
+        // present in the input. The anonymous struct breaks method recursion.
+        if (names.referenceProperties && !virtual && members.none { it is FuncDecl && it.name=="UnmarshalJSON" } &&
+            fields.any { field -> field.tag?.contains("json:") == true &&
+                ((field.type as? GoType.Pointer)?.elem as? GoType.Named)?.name in setOf("KArray","KList","HashMap","HashSet") }) {
+            val at = host.pos(c)
+            val bytes = if (recv=="data") "input" else "data"
+            val target = Conversion(GoType.Pointer(GoType.Struct(fields)),Ident(recv,at),at)
+            val decode = Call(Selector(Ident(host.importPkg(Templates.RT)), "DecodeJSONFields",at),
+                listOf(Ident(bytes,at),target),pos=at)
+            val params = listOf(Param(bytes,GoType.Slice(GoType.Named(null,"byte"))))
+            members += FuncDecl(Receiver(recv,self),"UnmarshalJSON",
+                sig=Signature(params,listOf(Param(null,GoType.Named(null,"error")))),
+                body=Block(listOf(Return(listOf(decode),at)),at),pos=at)
         }
         decls += members
         decls += wrappers.toList()
         wrappers.clear()
         decls += erasedDecls
         if (c in keyClasses) keyStruct(c, recv, self, decls)
-        registerClassName(c, structName, decls)
+        if (names.referenceProperties) {
+            if (TypeMapper.isContextElement(c)) contextKeyAccessor(c,recv,self,decls)
+            contextLookup(c,recv,self,decls)
+            ThreadContextMethods.declare(c, recv, self, host, names, decls, ::selfRead)
+            IterationAdapters.declare(c,recv,self,host,decls)
+            FlowMethods.declare(c,recv,self,host,names,decls)
+            ChannelMethods.declare(c,recv,self,host,names,decls)
+        }
+        if (c.superTypes.any {it.classFqName?.asString()=="kotlin.coroutines.ContinuationInterceptor"})
+            interceptorMethod(c,recv,self,decls)
+        if (c.superTypes.any { it.classFqName?.asString() in TypeMapper.RANGE_INTERFACES })
+            rangeMethods(c,recv,self,decls)
+        if (c.superTypes.any(TypeMapper::isNumber))
+            decls+=FuncDecl(Receiver(recv,self),"KotlinNumber",sig=Signature(),body=Block(emptyList()),pos=host.pos(c))
+        if (c.superTypes.any(TypeMapper::isCharSequence))
+            charSequenceMethods(c,recv,self,decls)
+        if (c.superTypes.any { it.classFqName?.asString()=="kotlin.text.Appendable" })
+            appendableMethods(c,recv,self,decls)
+        registerClassName(c, structName, recv, self, decls)
         // `var _ io.Writer = (*Upper)(nil)`: Go checks that the method set is the interface's (S5-08)
         // for an open class, its subclasses and the implementers of a Kotlin interface that extends a Go one too (P-46); an abstract class has no complete method set
         if (c.modality != Modality.ABSTRACT) for (go in GoImplements.reachableTypes(c, viaSuperclass = true)) {
@@ -397,10 +490,208 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
      * the Go struct of an open class (`AnimalBase`), an object (`counter`) or a lifted nested class (`BoxItem`) is not named like the Kotlin class. Only a class
      * whose struct has another name is registered, so the common class costs nothing; a generic class or an anonymous object prints its Go name.
      */
-    private fun registerClassName(c: IrClass, structName: String, decls: MutableList<GoDecl>) {
-        if (c.typeParameters.isNotEmpty() || names.anonymousObject(c) != null || structName == c.name.asString() || hasToString(c)) return
+    /** Native range interfaces use a common getter vocabulary across primitive
+     * and user types. Keep user getters live and respect overridden contains. */
+    private fun rangeMethods(c: IrClass, recv: String, self: GoType, decls: MutableList<GoDecl>) {
+        val range=c.superTypes.firstOrNull { it.classFqName?.asString() in TypeMapper.RANGE_INTERFACES } ?:return
+        val element=((range as? IrSimpleType)?.arguments?.singleOrNull() as? IrTypeProjection)?.type ?:return
+        val type=host.goType(c,element) ?:return
+        val open=range.classFqName?.asString()=="kotlin.ranges.OpenEndRange"
+        val floating=range.classFqName?.asString()=="kotlin.ranges.ClosedFloatingPointRange"
+        val at=host.pos(c)
+        val receiver=Ident(recv,at)
+        val boolean=GoType.Named(null,"bool")
+        fun install(name:String, args:List<Param>, result:GoType, expr:GoExpr) {
+            decls+=FuncDecl(Receiver(recv,self),name,sig=Signature(args,listOf(Param(null,result))),
+                body=Block(listOf(Return(listOf(expr),at)),at),pos=at)
+        }
+        fun getter(source:String,target:String) {
+            val prop=c.declarations.filterIsInstance<IrProperty>().firstOrNull { it.name.asString()==source && !it.isFakeOverride } ?:return
+            val getter=prop.getter ?:return
+            val field=getter.origin==IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR && !names.hasAccessorMethods(prop)
+            val defined=(if(field) names.field(prop) else names.method(getter)) ?: return
+            if(defined==target) return
+            val value=Selector(receiver,defined,at)
+            install(target, emptyList(),type,if(field)value else Call(value,pos=at))
+        }
+        getter("start","StartValue")
+        val interfaces = c.superTypes.map { it.classFqName?.asString() }.toSet()
+        val hasEnd = "kotlin.ranges.ClosedRange" in interfaces || floating
+        val hasExclusive = "kotlin.ranges.OpenEndRange" in interfaces
+        if (hasEnd) getter("endInclusive","EndInclusive")
+        if (hasExclusive) getter("endExclusive","Exclusive")
+        if (names.referenceProperties) {
+            val factory = when {
+                floating -> "FloatingView"
+                hasEnd && hasExclusive -> "BoundedView"
+                hasExclusive -> "OpenView"
+                else -> "ClosedView"
+            }
+            val rt = host.importPkg(Templates.RT)
+            val value = Call(Selector(Ident(rt), factory, at), listOf(receiver), targs = listOf(type), pos = at)
+            install("KgoRangeView", emptyList(), GoType.Pointer(GoType.Named(rt, "RangeView")), value)
+        }
+        val hooks=c.declarations.filterIsInstance<IrSimpleFunction>().filter { !it.isFakeOverride }
+        for ((source,target) in listOf("contains" to "Contains", "isEmpty" to "Empty")) {
+            val test=source=="contains"
+            val arg=if(recv=="_element") "_item" else "_element"
+            val params=if(test) listOf(Param(arg,type)) else emptyList()
+            val args=if(test) listOf(Ident(arg,at)) else emptyList()
+            val actual=hooks.firstOrNull { it.name.asString()==source && it.overriddenSymbols.any { base ->
+                (base.owner.parent as? IrClass)?.kotlinFqName?.asString() in TypeMapper.RANGE_INTERFACES
+            } }?.let(names::method)
+            if(actual==target) continue
+            val call=if (actual!=null) Call(Selector(receiver,actual,at),args,pos=at)
+            else {
+                val kind=if (floating) "Floating" else if (open) "Open" else "Closed"
+                Call(Selector(Ident(host.importPkg(Templates.RT)),"Default"+kind+target,at),
+                    listOf(receiver)+args,targs=listOf(type),pos=at)
+            }
+            install(target,params,boolean,call)
+        }
+    }
+
+    // A Kotlin element can refine its key to a data class. That accessor
+    // keeps its precise Kotlin type; supply the runtime entry separately.
+    private fun contextKeyAccessor(c: IrClass, recv: String, self: GoType, decls: MutableList<GoDecl>) {
+        val prop = c.declarations.filterIsInstance<IrProperty>().firstOrNull {
+            !it.isFakeOverride && it.name.asString() == "key"
+        } ?: return
+        val getter = prop.getter ?: return
+        val keyType = getter.returnType.classOrNull?.owner ?: return
+        if (keyType.kind == ClassKind.OBJECT || !TypeMapper.isContextKey(keyType)) return
+        val at = host.pos(prop)
+        val field = getter.origin == IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR && !names.hasAccessorMethods(prop)
+        val name = (if (field) names.field(prop) else names.method(getter)) ?: return
+        val access = Selector(Ident(recv), name, at)
+        val key = if (field) access else Call(access, pos=at)
+        val rt = host.importPkg(Templates.RT)
+        val call = Call(Selector(Ident(rt), "ContextKeyFrom", at), listOf(key), pos=at)
+        val result = GoType.Pointer(GoType.Named(rt, "ContextKey"))
+        decls += FuncDecl(Receiver(recv,self), "KgoContextKey",
+            sig=Signature(results=listOf(Param(null,result))), body=Block(listOf(Return(listOf(call),at)),at),pos=at)
+    }
+
+    private fun isContextLookup(f: IrSimpleFunction): Boolean =
+        f.name.asString()=="get" && f.typeParameters.size==1 &&
+            f.parameters.lastOrNull()?.type?.classFqName?.asString()=="kotlin.coroutines.CoroutineContext.Key" &&
+            f.overriddenSymbols.any {
+                (it.owner.parent as? IrClass)?.kotlinFqName?.asString()?.let { name ->
+                    name in setOf("kotlin.coroutines.CoroutineContext", "kotlin.coroutines.CoroutineContext.Element",
+                        "kotlin.coroutines.AbstractCoroutineContextElement", "kotlin.coroutines.ContinuationInterceptor")
+                } == true || isContextLookup(it.owner)
+            }
+
+    private fun contextLookup(c: IrClass, recv: String, self: GoType, decls: MutableList<GoDecl>) {
+        val get = c.declarations.filterIsInstance<IrSimpleFunction>().firstOrNull {
+            !it.isFakeOverride && isContextLookup(it) && JobDelegation.find(c)?.provided(it) != true
+        } ?: return
+        val fn = names.lifted(get) ?: return
+        val at = host.pos(get)
+        val rt = host.importPkg(Templates.RT)
+        val ctx = TypeMapper.contextType()
+        val arg = if (recv == "_key") "_ctxKey" else "_key"
+        val call = Call(QualifiedName.expr(fn,at), listOf(Ident(recv), Ident(arg)), targs=listOf(ctx), pos=at)
+        val value = Call(Selector(Ident(rt),"UnpackContextElement",at), listOf(call), pos=at)
+        val sig = Signature(listOf(Param(arg,GoType.Pointer(GoType.Named(rt,"ContextKey")))),listOf(Param(null,ctx)))
+        decls += FuncDecl(Receiver(recv,self),"KgoContextGet",sig=sig,
+            body=Block(listOf(Return(listOf(value),at)),at),pos=at)
+    }
+
+    private fun isInterceptorMethod(f:IrSimpleFunction):Boolean =
+        f.name.asString()=="interceptContinuation" && f.typeParameters.size==1 &&
+            f.overriddenSymbols.any {
+                (it.owner.parent as? IrClass)?.kotlinFqName?.asString()=="kotlin.coroutines.ContinuationInterceptor" ||
+                    isInterceptorMethod(it.owner)
+            }
+
+    // Preserve Kotlin's generic implementation as a package function. This
+    // single specialization is the runtime interface method on every Go SDK.
+    private fun interceptorMethod(c:IrClass,recv:String,self:GoType,decls:MutableList<GoDecl>) {
+        val method=c.declarations.filterIsInstance<IrSimpleFunction>().firstOrNull {
+            !it.isFakeOverride && isInterceptorMethod(it)
+        } ?: return
+        val function=names.lifted(method) ?: return
+        val at=host.pos(method)
+        val cont=GoType.Named(host.importPkg(Templates.RT),"Continuation",listOf(GoType.Any()))
+        val arg=if (recv=="_continuation") "_resume" else "_continuation"
+        val call=Call(QualifiedName.expr(function,at),listOf(Ident(recv),Ident(arg)),pos=at)
+        val sig=Signature(listOf(Param(arg,cont)),listOf(Param(null,cont)))
+        decls+=FuncDecl(Receiver(recv,self),"KotlinIntercept",sig=sig,
+            body=Block(listOf(Return(listOf(call),at)),at),pos=at)
+    }
+
+    private fun charSequenceMethods(c:IrClass,recv:String,self:GoType,decls:MutableList<GoDecl>) {
+        val rt=host.importPkg(Templates.RT)
+        val int=GoType.Named(null,"int")
+        fun adapter(name:String,args:List<Param>,result:GoType,body:GoExpr,at:SourcePos?){
+            decls+=FuncDecl(Receiver(recv,self),name,sig=Signature(args,listOf(Param(null,result))),
+                body=Block(listOf(Return(listOf(body),at)),at),pos=at)
+        }
+        val length=c.declarations.filterIsInstance<IrProperty>().firstOrNull { it.name.asString()=="length" }
+        val getter=length?.getter
+        if (getter!=null) {
+            val at=host.pos(getter)
+            val direct=getter.origin==IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR && !names.hasAccessorMethods(length)
+            val target=if(direct)names.field(length) else names.method(getter)
+            if (target!=null) {
+                val selected=Selector(Ident(recv),target,at)
+                adapter("KLength",emptyList(),int,if(direct)selected else Call(selected,pos=at),at)
+            }
+        }
+        for (method in c.declarations.filterIsInstance<IrSimpleFunction>()) {
+            if (method.isFakeOverride || method.overriddenSymbols.none { (it.owner.parent as? IrClass)?.kotlinFqName?.asString()=="kotlin.CharSequence" }) continue
+            val indexed=method.name.asString()=="get"
+            if (!indexed && method.name.asString()!="subSequence") continue
+            val target=names.method(method) ?:continue
+            val at=host.pos(method)
+            val args=host.signature(method,emptyList()).params
+            val result=if(indexed) GoType.Named(null,"rune") else GoType.Named(rt,"CharSequence")
+            adapter(if(indexed)"KCharAt" else "KSubSequence",args,result,
+                Call(Selector(Ident(recv),target,at),args.map { Ident(it.name!!) },pos=at),at)
+        }
+    }
+
+    private fun appendableMethods(c:IrClass,recv:String,self:GoType,decls:MutableList<GoDecl>) {
+        val sink=GoType.Named(host.importPkg(Templates.RT),"Appendable")
+        for(method in c.declarations.filterIsInstance<IrSimpleFunction>()) {
+            if (method.isFakeOverride || method.name.asString()!="append" ||
+                method.overriddenSymbols.none { (it.owner.parent as? IrClass)?.kotlinFqName?.asString()=="kotlin.text.Appendable" })continue
+            val args=method.parameters.filter{it.kind==IrParameterKind.Regular}
+            val name=when {
+                args.size==3 -> "KAppendRange"
+                args.first().type.classFqName?.asString()=="kotlin.Char" -> "KAppendChar"
+                else -> "KAppendText"
+            }
+            val target=names.method(method) ?:continue
+            val pos=host.pos(method)
+            val sig=host.signature(method,listOf(Param(null,sink)))
+            val call=Call(Selector(Ident(recv),target,pos),sig.params.map{Ident(it.name!!)},pos=pos)
+            decls+=FuncDecl(Receiver(recv,self),name,sig=sig,body=Block(listOf(Return(listOf(call),pos)),pos),pos=pos)
+        }
+    }
+
+    private fun registerClassName(c: IrClass, structName: String, recv: String, self: GoType, decls: MutableList<GoDecl>) {
+        val source = sourceTypes[c]?.classOrNull?.owner ?: c
+        if (dynamicClasses) {
+            val at = host.pos(c)
+            val name = if (c.name.isSpecial || names.anonymousObject(c) != null) "" else source.kotlinFqName.asString()
+            val qn = BasicLit.string(name, at)
+            if (c.typeParameters.isEmpty()) {
+                val register = Call(Selector(Ident(host.importPkg(Templates.RT)), "RegisterKotlinType"),
+                    listOf(Call(Ident("new"), listOf(Ident(structName)), pos = at), qn), pos = at)
+                decls += VarDecl("_", init = register, pos = at)
+            } else {
+                // There is no single concrete reflect.Type for a generic class.
+                val result = Param(null, GoType.Named(null, "string"))
+                decls += FuncDecl(Receiver(recv, self), "KgoGenericClassName",
+                    sig = Signature(emptyList(), listOf(result)),
+                    body = Block(listOf(Return(listOf(qn), at)), at), pos = at)
+            }
+        }
+        if (c.typeParameters.isNotEmpty() || names.anonymousObject(c) != null || structName == source.name.asString() || hasToString(c)) return
         val at = host.pos(c)
-        val register = Call(Selector(Ident(host.importPkg(Templates.RT)), "RegisterClassName"), listOf(Call(Ident("new"), listOf(Ident(structName)), pos = at), BasicLit.string(c.name.asString(), at)), pos = at)
+        val register = Call(Selector(Ident(host.importPkg(Templates.RT)), "RegisterClassName"), listOf(Call(Ident("new"), listOf(Ident(structName)), pos = at), BasicLit.string(source.name.asString(), at)), pos = at)
         decls += FuncDecl(null, "init", sig = Signature(), body = Block(listOf(ExprStmt(register, at)), at), pos = at)
     }
 
@@ -499,7 +790,8 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         host.warn(p, "property ${p.name} of a class tagged for json has the non-null type ${kotlinType.classFqName?.shortName()}, a Go pointer: a `null` in the JSON input makes it nil and the first use fails with a nil dereference; declare it `${kotlinType.classFqName?.shortName()}?` if the input may hold null, or a `val` if the class is only encoded (P-319)")
     }
 
-    private fun delegateField(f: IrField): String = (f.type.classOrNull?.owner?.name?.asString() ?: "delegate").lowercase() + "_"
+    private fun delegateField(f: IrField): String = if (f.origin == GoktOrigins.OUTER_RECEIVER) "__kgoOuter"
+        else (f.type.classOrNull?.owner?.name?.asString() ?: "delegate").lowercase() + "_"
 
     /** The stdlib exception class that [c] extends directly (`class AppEx : Exception()`), or null. */
     private fun exceptionSuper(c: IrClass): IrClass? =
@@ -598,12 +890,39 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
     /** The Go value of a read of the object [e]: the package variable, or the accessor call of a lazy object. */
     fun objectValue(e: IrGetObjectValue): GoExpr? {
         val c = e.symbol.owner
+        TypeMapper.runtimeSingleton(c)?.let { symbol ->
+            return Selector(Ident(host.importPkg(Templates.RT)),symbol,host.pos(e))
+        }
+        if (TypeMapper.isContextKey(c) && c.kotlinFqName.asString() !in TypeMapper.CONTEXT_KEYS) {
+            val p=host.pos(e)
+            val rt=Ident(host.importPkg(Templates.RT))
+            val name=BasicLit.string(c.kotlinFqName.asString(),p)
+            if (c.superTypes.any { it.classFqName?.asString()=="kotlin.coroutines.AbstractCoroutineContextKey" }) {
+                val body=c.primaryConstructor?.body as? IrBlockBody ?: return null
+                val call=delegationHead(body).second ?: return null
+                val args=call.arguments.filterNotNull().map { host.expr(it) ?: return null }
+                if (args.size!=2) { host.unsupported(e,"context key requires a base key and a cast");return null }
+                return Call(Selector(rt,"DerivedContextKey"),listOf(name)+args,pos=p)
+            }
+            return Call(Selector(rt,"UserContextKey"),listOf(name),pos=p)
+        }
+        TypeMapper.CONTEXT_KEYS[c.kotlinFqName.asString()]?.let { key ->
+            return Selector(Ident(host.importPkg(Templates.RT)),key,host.pos(e))
+        }
+        if (c.kotlinFqName.asString() == "kotlin.random.Random.Default") return Selector(Ident(host.importPkg(Templates.RT)), "DefaultRandom", host.pos(e))
+        TypeMapper.standardCompanion(c)?.let { owner ->
+            return Selector(Ident(host.importPkg(Templates.RT)), owner.substringAfterLast('.') + "Companion", host.pos(e))
+        }
         if (c.isCompanion) {
+            names.companionAccess(c)?.let { name ->
+                return Call(QualifiedName.expr(name, host.pos(e)), pos=host.pos(e))
+            }
             val value = names.companionObject(c)
             if (value == null) { host.unsupported(e, "companion object of ${(c.parent as? IrClass)?.name} used as a value (S3-03; only a companion that implements an interface is a value, P-21)"); return null }
             return QualifiedName.expr(value, host.pos(e))
         }
         // `NonCancellable` (ADR-0029, P-29) is the value `rt.NonCancellable`
+        if (c.kotlinFqName.asString() == "kotlin.coroutines.EmptyCoroutineContext") return Selector(Ident(host.importPkg(Templates.RT)), "EmptyContext",host.pos(e))
         if (c.kotlinFqName.asString() == "kotlinx.coroutines.NonCancellable") return Selector(Ident(host.importPkg(Templates.RT)), "NonCancellable", host.pos(e))
         if (!isUserClass(c)) { host.unsupported(e, "object ${c.name} outside of the user's code or not generated"); return null }
         val p = host.pos(e)
@@ -618,9 +937,10 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
      */
     private fun declareCompanion(c: IrClass, comp: IrClass, decls: MutableList<GoDecl>) {
         // a companion can implement interfaces of the user's code (it is then a value of them, P-21, Q193), not extend a class
-        if (comp.superTypes.any { it.classFqName?.asString() != "kotlin.Any" && it.classFqName?.asString() != "kotlin.Comparator" && userInterface(it) == null }) {
+        if (comp.superTypes.any { it.classFqName?.asString() != "kotlin.Any" && it.classFqName?.asString() != "kotlin.Comparator" && it.classFqName?.asString() !in TypeMapper.CONTEXT_KEY_BASES && userInterface(it) == null }) {
             host.unsupported(comp, "companion object of ${c.name} that extends a class or implements a supertype that is not an interface of the user's code (P-21: only interfaces of the program)"); return
         }
+        val first = decls.size
         val lazy = names.lazyCompanion(comp)
         val values = ArrayList<GoDecl>()
         val inits = ArrayList<GoStmt>()
@@ -640,6 +960,7 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             decls += accessors
         }
         if (names.companionObject(comp) != null) companionValue(comp, decls)
+        if (names.referenceProperties) TupleBoundary.members(comp, names, decls, first)
     }
 
     /**
@@ -692,10 +1013,17 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             }
             else -> {}
         }
-        decls += TypeDecl(typeName, type = GoType.Struct(emptyList()), pos = at)
+        val fields = if (names.referenceProperties) listOf(Field("_", GoType.Named(null,"byte"))) else emptyList()
+        decls += TypeDecl(typeName, type = GoType.Struct(fields), pos = at)
         decls += methods
         decls += interfaceMarkers(comp, recv, self) // P-354: the markers of the interfaces it implements
-        decls += VarDecl(valueName, init = CompositeLit(self, emptyList(), at), pos = at)
+        val value = CompositeLit(self, emptyList(), at)
+        decls += VarDecl(valueName, init = if (names.referenceProperties) Unary("&",value,at) else value, pos=at)
+        names.companionAccess(comp)?.let { accessor ->
+            val init = classInitTrigger(comp, at) ?: return@let
+            val body = Block(listOf(init, Return(listOf(Ident(valueName,at)),at)),at)
+            decls += FuncDecl(null, accessor, sig=Signature(results=listOf(Param(null,GoType.Pointer(self)))),body=body,pos=at)
+        }
     }
 
     /**
@@ -714,6 +1042,13 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
 
     /** `configClassInit.Run(initConfigCompanion)`: what the first use of a class with a lazy companion runs (P-09, Q92), reentrant for the goroutine that initialises it. */
     private fun classInitTrigger(comp: IrClass, at: SourcePos?): GoStmt? {
+        (comp.parent as? IrClass)?.let { owner ->
+            names.enumInitializer(owner)?.let { return ExprStmt(Call(QualifiedName.expr(it, at), emptyList(), pos = at), at) }
+        }
+        return companionTrigger(comp, at)
+    }
+
+    private fun companionTrigger(comp: IrClass, at: SourcePos?): GoStmt? {
         val v = names.companionInitVar(comp) ?: return null
         val fn = names.companionInitFunc(comp) ?: return null
         return ExprStmt(Call(Selector(Ident(v), "Run", at), listOf(Ident(fn)), pos = at), at)
@@ -739,6 +1074,8 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
     }
 
     private fun companionPropertySupported(p: IrProperty): Boolean {
+        if (names.referenceProperties && p.isDelegated && p.backingField?.type?.let(TypeMapper::isLazy) == true)
+            return true
         if (p.isDelegated) { host.unsupported(p, "delegated property ${p.name} (S3-16)"); return false }
         if (listOfNotNull(p.getter, p.setter).any { it.origin != IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR }) {
             host.unsupported(p, "custom accessor of companion property ${p.name} (S3-03 follow-up)"); return false
@@ -777,11 +1114,15 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         }
         val getName = names.property(p) ?: return
         val trigger = classInitTrigger(comp, at)!!
-        accessors += FuncDecl(null, getName, sig = Signature(emptyList(), listOf(Param(null, type))), body = Block(listOf(trigger, Return(listOf(Ident(raw)), at)), at), pos = at, doc = host.doc(p))
+        val stored = fieldLoad(p.backingField,Ident(raw),at)
+        val read = if (p.isDelegated) Call(Selector(stored,"Get",at),pos=at) else stored
+        val result = if (p.isDelegated) host.goType(p,p.getter?.returnType ?: return) ?: return else type
+        accessors += FuncDecl(null,getName,sig=Signature(results=listOf(Param(null,result))),
+            body=Block(listOf(trigger,Return(listOf(read),at)),at),pos=at,doc=host.doc(p))
         if (p.setter != null) {
             val setName = names.companionSetter(p) ?: return
             val v = "v"
-            accessors += FuncDecl(null, setName, sig = Signature(listOf(Param(v, type))), body = Block(listOf(trigger, Assign(listOf(Ident(raw)), "=", listOf(Ident(v)), at)), at), pos = at)
+            accessors += FuncDecl(null, setName, sig = Signature(listOf(Param(v, type))), body = Block(listOf(trigger,fieldStore(p.backingField,Ident(raw),Ident(v),at)), at), pos = at)
         }
     }
 
@@ -911,9 +1252,26 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
      * Null after a diagnostic (the interface has other members than its one method, or a generic one).
      */
     fun samConversion(e: org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall, value: GoExpr): GoExpr? {
+        if (names.referenceProperties && e.typeOperand.classFqName?.asString() == TypeMapper.SHARING_STARTED) {
+            val at = host.pos(e)
+            return Call(Selector(Ident(host.importPkg(Templates.RT)), "CustomSharingPolicy", at),listOf(value),pos=at)
+        }
+        if (names.referenceProperties && TypeMapper.isFlowCollector(e.typeOperand)) {
+            val args = (host.goType(e,e.typeOperand) as? GoType.Named)?.targs ?: return null
+            return Conversion(GoType.Named(host.importPkg(Templates.RT),"CollectorFunc",args),value,host.pos(e))
+        }
+        if (e.typeOperand.classFqName?.asString()=="kotlinx.coroutines.Runnable") {
+            return Conversion(GoType.Named(host.importPkg(Templates.RT),"RunnableFunc"),value,host.pos(e))
+        }
         // the stdlib `Comparator` (P-129) is the rt interface; its func type is `rt.ComparatorFunc`
+        if (names.referenceProperties && e.typeOperand.classFqName?.asString()=="kotlin.properties.PropertyDelegateProvider") {
+            val targs=(host.goType(e,e.typeOperand) as? GoType.Named)?.targs.orEmpty()
+            return Conversion(GoType.Named(host.importPkg(Templates.RT), "DelegateProviderFunc",targs),value,host.pos(e))
+        }
         if (TypeMapper.isComparator(e.typeOperand)) {
             val targs = (host.goType(e, e.typeOperand) as? GoType.Named)?.targs.orEmpty()
+            if (names.referenceProperties) return Call(Selector(Ident(host.importPkg(Templates.RT)),
+                "NewComparator", host.pos(e)),listOf(value),targs=targs,pos=host.pos(e))
             return Conversion(GoType.Named("rt", "ComparatorFunc", targs), value, host.pos(e))
         }
         val c = TypeMapper.userClass(e.typeOperand)
@@ -1011,6 +1369,13 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         }) else fields.single().type
         if (classKeys.isNotEmpty() && tagged == 0) host.warn(c, "@GoTags on class ${c.name} has no effect: it has no public property that is a field")
         decls += TypeDecl(typeName, type = type, pos = at, doc = host.doc(c))
+        if (names.referenceProperties && struct) {
+            // A nullable value class over a reference uses a pointer to a
+            // value struct. Generic erasure must distinguish it from a class
+            // whose pointer carries object identity.
+            decls+=FuncDecl(Receiver(recv,self),"KotlinGoValueClass",sig=Signature(),
+                body=Block(emptyList(),at),pos=at)
+        }
         decls += newFn
         decls += members
         decls += interfaceMarkers(c, recv, self)
@@ -1113,12 +1478,17 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         if (!entries.map { entryBodySupported(c, it) }.all { it }) return
         // how each entry constructs: the constructors that run (primary, then the secondary ones that delegate to it) with the values of their parameters
         val runs = entries.map { entryRuns(c, it) ?: return }
-        // what each entry stores into each table (P-359: impure initialisers of an enum that orders its effects are package variables of the entry)
-        val elements = tableElements(c, entries, runs) ?: return
-        // P-355, P-359: a variable may not read a table that holds it, nor a table itself (Go: "initialization cycle"): reads of an entry's value resolved, the rest reported
-        for ((i, _) in entries.withIndex()) for (r in runs[i]) if (r.delegation != null) resolveEntryReads(c, r, elements)
-        for (el in elements.all()) el.variable?.let { el.value = resolved(c, el.value, el.run.ctor, elements) }
-        if (!initCycleFree(c, entries, runs, elements)) return
+        val initializer = names.enumInitializer(c)
+        val ordered = initializer != null
+        // The source backend needs statically initialized tables. Kotlin/Go
+        // executes constructor stores in order under the class guard.
+        val elements = if (ordered) null else {
+            val data = tableElements(c, entries, runs) ?: return
+            for (group in runs) for (r in group) if (r.delegation != null) resolveEntryReads(c, r, data)
+            for (el in data.all()) el.variable?.let { el.value = resolved(c, el.value, el.run.ctor, data) }
+            if (!initCycleFree(c, entries, runs, data)) return
+            data
+        }
 
         val tables = ArrayList<GoDecl>()
         val methods = ArrayList<GoDecl>()
@@ -1135,9 +1505,14 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
                     val table = names.field(d)
                     val elemType = host.goType(d, field.type)
                     if (table == null || elemType == null) { failed = true; continue }
-                    val values = entries.map { e -> enumValue(c, e, elements, field, d) ?: run { failed = true; null } }
-                    if (values.any { it == null }) continue
-                    tables += VarDecl(table, init = CompositeLit(GoType.Array(null, elemType), values.map { it!! }, host.pos(d)), pos = host.pos(d))
+                    if (ordered) {
+                        val type = GoType.Array(BasicLit.int(entries.size.toLong(), at), elemType)
+                        tables += VarDecl(table, type = type, pos = host.pos(d))
+                    } else {
+                        val values = entries.map { e -> enumValue(c, e, elements!!, field, d) ?: run { failed = true; null } }
+                        if (values.any { it == null }) continue
+                        tables += VarDecl(table, init = CompositeLit(GoType.Array(null, elemType), values.map { it!! }, host.pos(d)), pos = host.pos(d))
+                    }
                 }
                 for (a in listOfNotNull(d.getter, d.setter)) {
                     val decl = when {
@@ -1168,31 +1543,62 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
                 else -> {}
             }
         }
-        // what the constructors do besides storing properties (an `init` block, a secondary constructor's body): run for each entry at program start (Q89)
         val initBody = ArrayList<GoStmt>()
         val entryVars = ArrayList<GoDecl>()
-        // P-321, P-323, P-355: the arguments of an entry's call or of a `this(...)` that need statements or run code, evaluated once per entry into package variables, and
-        // P-359: the entry's impure initialisers after them. They come before the tables: Go initialises the earliest declared variable that is ready, so they run entry
-        // by entry, in Kotlin's order (the entry's own call first, then each `this(...)` it reaches, then the initialisers in declaration order)
         val argumentVars = ArrayList<GoDecl>()
         for ((i, e) in entries.withIndex()) {
-            for (r in runs[i].asReversed()) if (r.delegation != null) entryArguments(e, r)?.let { argumentVars += it } ?: run { failed = true }
-            for (el in elements.of(e)) if (el.variable != null) initialiserVariable(e, el)?.let { argumentVars += it } ?: run { failed = true }
-        }
-        for ((i, e) in entries.withIndex()) {
-            if (!enumInitStatements(c, e, runs[i], initBody)) failed = true
-            else if (!entryBodyInit(c, e, entryVars, initBody)) failed = true
+            val setup = if (ordered) ArrayList<GoStmt>() else initBody
+            for (r in runs[i].asReversed()) if (r.delegation != null) {
+                val binding = entryArguments(e, r) ?: return
+                if (ordered) {
+                    // The temporaries of a secondary constructor can refer
+                    // to an earlier group. Keep them in this entry's scope.
+                    val lhs = (listOf(binding.name) + binding.more).map { Ident(it, binding.pos) }
+                    setup += Assign(lhs, ":=", listOf(checkNotNull(binding.init)), binding.pos)
+                    setup += Assign(lhs.map { Ident("_") }, "=", lhs, binding.pos)
+                } else argumentVars += binding
+            }
+            if (elements != null) for (el in elements.of(e)) if (el.variable != null) {
+                initialiserVariable(e, el)?.let { argumentVars += it } ?: run { failed = true }
+            }
+            if (!enumInitStatements(c, e, runs[i], setup, ordered)) failed = true
+            else if (!entryBodyInit(c, e, entryVars, setup)) failed = true
+            if (ordered && setup.isNotEmpty()) initBody += Block(setup, host.pos(e))
         }
         if (failed) return
         decls += TypeDecl(typeName, type = GoType.Named(null, "int"), pos = at, doc = host.doc(c))
-        decls += ConstGroup(entries.mapIndexed { i, e -> ConstSpec(entryNames[i], if (i == 0) self else null, if (i == 0) Ident("iota") else null, host.doc(e)) }, at)
+        if (entries.isNotEmpty()) decls += ConstGroup(entries.mapIndexed { i, e -> ConstSpec(entryNames[i], if (i == 0) self else null, if (i == 0) Ident("iota") else null, host.doc(e)) }, at)
         if (entriesVar != null) decls += VarDecl(entriesVar, init = CompositeLit(GoType.Slice(self), entryNames.map { Ident(it) }, at), pos = at)
         decls += VarDecl(namesVar, init = CompositeLit(GoType.Array(null, string), entries.map { BasicLit.string(it.name.asString(), at) }, at), pos = at)
         decls += argumentVars
         decls += tables
         decls += entryVars
-        if (initBody.isNotEmpty()) decls += FuncDecl(null, "init", sig = Signature(), body = Block(initBody, at), pos = at)
-        // a toString override is the enum's String() (S3-20, Q109); `name` then reads the entry-name table directly (enumCall)
+        if (initializer != null) {
+            val state = checkNotNull(names.enumState(c))
+            for (comp in c.declarations.filterIsInstance<IrClass>().filter { it.isCompanion }) {
+                companionTrigger(comp, at)?.let { initBody += it }
+            }
+            decls += VarDecl(state, init = classInitValue(c.kotlinFqName.asString(), at), pos = at)
+            val initialize = FuncLit(Signature(), Block(initBody, at), at)
+            val run = Call(Selector(Ident(state), "Run"), listOf(initialize), pos = at)
+            decls += FuncDecl(null, initializer, sig = Signature(), body = Block(listOf(ExprStmt(run, at)), at), pos = at)
+        } else if (initBody.isNotEmpty()) {
+            decls += FuncDecl(null, "init", sig = Signature(), body = Block(initBody, at), pos = at)
+        }
+        val firstMethod = decls.size
+        // Enum<*>.name uses the declared name even if toString is overridden.
+        if (names.referenceProperties) {
+            val name = Index(Ident(namesVar), listOf(Ident(recv)), at)
+            decls += FuncDecl(Receiver(recv,self), "KgoEnumName",
+                sig=Signature(emptyList(), listOf(Param(null,string))),
+                body=Block(listOf(Return(listOf(name),at)),at),pos=at)
+            if (dynamicClasses) {
+                val sample = Conversion(self,BasicLit.int(0,at),at)
+                val register = Call(Selector(Ident(host.importPkg(Templates.RT)),"RegisterKotlinType"),
+                    listOf(sample,BasicLit.string(c.kotlinFqName.asString(),at)),pos=at)
+                decls += VarDecl("_", init = register, pos = at)
+            }
+        }
         if (!enumOverridesString(c)) decls += FuncDecl(Receiver(recv, self), "String",
             sig = Signature(emptyList(), listOf(Param(null, string))), body = Block(listOf(Return(listOf(Index(Ident(namesVar), listOf(Ident(recv)), at)), at)), at), pos = at)
         decls += methods
@@ -1204,6 +1610,14 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             val message = Binary("+", BasicLit.string("No enum constant ${c.kotlinFqName}.", at), Ident("name"), at)
             decls += FuncDecl(null, valueOf, sig = Signature(listOf(Param("name", string)), listOf(Param(null, self))),
                 body = Block(listOf(Switch(tag = Ident("name"), cases = cases, pos = at), ExprStmt(Call(Ident("panic"), listOf(illegalArgument(message, at)), pos = at), at)), at), pos = at)
+        }
+        // Go can pass a constant directly, without Kotlin's expression
+        // wrapper. Its first method call must see initialized tables too.
+        if (initializer != null) for (i in firstMethod until decls.size) {
+            val d = decls[i] as? FuncDecl ?: continue
+            if (d.recv?.type != self && d.name != valueOf) continue
+            val ensure = ExprStmt(Call(Ident(initializer), emptyList(), pos = d.pos), d.pos)
+            decls[i] = d.copy(body = d.body.copy(stmts = listOf(ensure) + d.body.stmts))
         }
     }
 
@@ -1264,7 +1678,9 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
      */
     private fun dispatch(c: IrClass, f: IrSimpleFunction, entries: List<IrEnumEntry>, entryNames: List<String>, recv: String, self: GoType): FuncDecl? {
         val name = names.method(f) ?: run { host.unsupported(f, "member ${f.name} has no Go name"); return null }
-        val sig = host.bodySignature(f, host.signature(f))
+        val defaultAccessor = if (f.origin==IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR)
+            f.correspondingPropertySymbol?.owner?.let {accessor(it,f,recv,self)} else null
+        val sig = defaultAccessor?.sig ?: host.bodySignature(f, host.signature(f))
         val at = host.pos(f)
         val own = (f.body as? IrBlockBody)
         val overrides = entries.mapIndexedNotNull { i, e -> overrideOf(e, f)?.let { Triple(entryNames[i], e, it) } }
@@ -1273,7 +1689,7 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         val fallback: List<GoStmt> = when {
             f.isFakeOverride -> forwarder(c, f, recv, self)?.body?.stmts.orEmpty()
             own == null -> emptyList()
-            f.origin == IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR && property != null -> accessor(property, f, recv, self)?.body?.stmts ?: return null
+            f.origin == IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR && property != null -> defaultAccessor?.body?.stmts ?: return null
             else -> host.functionBody(f, own).stmts
         }
         val cases = ArrayList<CaseClause>()
@@ -1764,17 +2180,20 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
     }
 
     /**
-     * The statements of the enum's constructors that are not the store of a property (an `init { println(..) }` block, the body of a secondary
-     * constructor), for the entry [e], appended to [out]. They run once per entry, in entry order, in the Go `init()` of the package (before `main`; a Kotlin enum
-     * runs them when it is first used, Q89). False after a diagnostic.
+     * Emit constructor effects for one enum entry. Static tables in
+     * the source backend already include the field stores. Kotlin/Go
+     * emits those stores alongside the init blocks to preserve order.
      */
-    private fun enumInitStatements(c: IrClass, e: IrEnumEntry, runs: List<CtorRun>, out: MutableList<GoStmt>): Boolean {
+    private fun enumInitStatements(c: IrClass, e: IrEnumEntry, runs: List<CtorRun>, out: MutableList<GoStmt>, ordered: Boolean): Boolean {
         for (run in runs) {
             val statements = run.statements.filter { s ->
-                !(s is IrSetField && s.symbol.owner.correspondingPropertySymbol?.owner?.parent === c) && s !is IrEnumConstructorCall && s !is IrDelegatingConstructorCall && s !is org.jetbrains.kotlin.ir.expressions.IrInstanceInitializerCall
+                (ordered || !(s is IrSetField && s.symbol.owner.correspondingPropertySymbol?.owner?.parent === c)) && s !is IrEnumConstructorCall && s !is IrDelegatingConstructorCall && s !is org.jetbrains.kotlin.ir.expressions.IrInstanceInitializerCall
             }
             if (statements.isEmpty()) continue
-            val copies = statements.map { substituteStatement(it, run.args, e, c, run.ctor) }
+            // A field initializer can use locals introduced earlier by
+            // inlining, so remap the constructor's local symbols together.
+            val group = emitted(statements, c.defaultType) as org.jetbrains.kotlin.ir.expressions.IrComposite
+            val copies = (substituteStatement(group, run.args, e, c, run.ctor) as org.jetbrains.kotlin.ir.expressions.IrComposite).statements
             val ok = host.inFunction(run.ctor, emitted(copies, c.defaultType)) {
                 val reported = ArrayList<GoStmt>()
                 for (s in copies) host.statement(s, reported)
@@ -1893,6 +2312,18 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         "generic member ${f.name} of ${(f.parent as? IrClass)?.name}: a Go method and a Go interface method cannot have type parameters, and a lifted package function cannot dispatch " +
             "virtually, so a generic member must be a final member of a final class (ADR-0003)"
 
+    fun fieldLoad(field:IrField?,place:GoExpr,at:SourcePos?):GoExpr {
+        if(!names.referenceProperties || !TypeMapper.isVolatile(field))return place
+        return Call(Selector(Ident(host.importPkg(Templates.RT)),"VolatileLoad"),listOf(Unary("&",place,at)),pos=at)
+    }
+
+    fun fieldStore(field:IrField?,place:GoExpr,value:GoExpr,at:SourcePos?):GoStmt {
+        if(!names.referenceProperties || !TypeMapper.isVolatile(field))
+            return Assign(listOf(place),"=",listOf(value),at)
+        return ExprStmt(Call(Selector(Ident(host.importPkg(Templates.RT)),"VolatileStore"),
+            listOf(Unary("&",place,at),value),pos=at),at)
+    }
+
     /** The default accessor of a property that is part of a method set: `func (c *C) X() T { return c.x_ }`, `func (c *C) SetX(v T) { c.x_ = v }`. */
     private fun accessor(p: IrProperty, a: IrSimpleFunction, recv: String, self: GoType): FuncDecl? {
         val name = names.method(a) ?: run { host.unsupported(p, "property ${p.name} has no Go accessor name"); return null }
@@ -1903,10 +2334,10 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         if (p.setter === a) {
             val type = host.declType(p, a.parameters.last()) ?: return null
             val v = if (recv == "v") "v_" else "v"
-            return FuncDecl(Receiver(recv, self), name, sig = Signature(listOf(Param(v, type))), body = Block(listOf(Assign(listOf(field), "=", listOf(Ident(v)), host.pos(p))), host.pos(p)), pos = host.pos(p))
+            return FuncDecl(Receiver(recv, self), name, sig = Signature(listOf(Param(v, type))), body = Block(listOf(fieldStore(p.backingField,field,Ident(v),host.pos(p))), host.pos(p)), pos = host.pos(p))
         }
         val type = host.declType(p, a) ?: return null
-        return FuncDecl(Receiver(recv, self), name, sig = Signature(emptyList(), listOf(Param(null, type))), body = Block(listOf(Return(listOf(field), host.pos(p))), host.pos(p)), pos = host.pos(p), doc = host.doc(p))
+        return FuncDecl(Receiver(recv, self), name, sig = Signature(emptyList(), listOf(Param(null, type))), body = Block(listOf(Return(listOf(fieldLoad(p.backingField,field,host.pos(p))),host.pos(p))), host.pos(p)), pos = host.pos(p), doc = host.doc(p))
     }
 
     /**
@@ -1925,15 +2356,15 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         if (p.setter === a) {
             val type = host.goType(p, a.parameters.last().type) ?: return null
             val v = if (recv == "v") "v_" else "v"
-            val body = mutableListOf<GoStmt>(Assign(listOf(field), "=", listOf(Ident(v)), at))
-            if (flag != null) body += Assign(listOf(flag), "=", listOf(Ident("true")), at)
+            val body = mutableListOf<GoStmt>(fieldStore(p.backingField,field,Ident(v),at))
+            if (flag != null) body += fieldStore(p.backingField,flag,Ident("true"),at)
             return FuncDecl(Receiver(recv, self), name, sig = Signature(listOf(Param(v, type))), body = Block(body, at), pos = at)
         }
         val type = host.goType(p, a.returnType) ?: return null
-        val unset: GoExpr = if (flag != null) Unary("!", flag, at) else Binary("==", field, Ident("nil"), at)
+        val unset: GoExpr = if (flag != null) Unary("!",fieldLoad(p.backingField,flag,at),at) else Binary("==",fieldLoad(p.backingField,field,at),Ident("nil"),at)
         val fail = ExprStmt(Call(Selector(Ident(host.importPkg(Templates.RT)), "LateinitFailed"), listOf(BasicLit.string(p.name.asString(), at)), pos = at), at)
         return FuncDecl(Receiver(recv, self), name, sig = Signature(emptyList(), listOf(Param(null, type))),
-            body = Block(listOf(If(cond = unset, then = Block(listOf(fail), at), pos = at), Return(listOf(field), at)), at), pos = at, doc = host.doc(p))
+            body = Block(listOf(If(cond = unset, then = Block(listOf(fail), at), pos = at), Return(listOf(fieldLoad(p.backingField,field,at)),at)), at), pos = at, doc = host.doc(p))
     }
 
     /**
@@ -1943,8 +2374,9 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
     fun isInitializedCall(c: IrCall): GoExpr? {
         val callee = c.symbol.owner
         if (callee.correspondingPropertySymbol?.owner?.name?.asString() != "isInitialized" || (callee.parent as? org.jetbrains.kotlin.ir.declarations.IrPackageFragment)?.packageFqName?.asString() != "kotlin") return null
-        val ref = c.arguments.filterNotNull().firstOrNull { it is org.jetbrains.kotlin.ir.expressions.IrPropertyReference } as? org.jetbrains.kotlin.ir.expressions.IrPropertyReference
-        val prop = ref?.symbol?.owner
+        val classic = c.arguments.filterIsInstance<org.jetbrains.kotlin.ir.expressions.IrPropertyReference>().firstOrNull()
+        val rich = c.arguments.filterIsInstance<org.jetbrains.kotlin.ir.expressions.IrRichPropertyReference>().firstOrNull()
+        val prop = classic?.symbol?.owner ?: (rich?.reflectionTargetSymbol?.owner as? IrProperty)
         // a top-level `lateinit var` is the holder `rt.Lateinit[T]` (P-21, Q193)
         if (prop != null && prop.isLateinit && prop.parent is org.jetbrains.kotlin.ir.declarations.IrFile) {
             val holder = QualifiedName.expr(names.property(prop) ?: run { host.unsupported(c, "property ${prop.name} has no Go name"); return null }, host.pos(c))
@@ -1953,9 +2385,9 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         if (prop == null || !prop.isLateinit || !isUserClass(prop.parent as? IrClass ?: return run { host.unsupported(c, "isInitialized of a lateinit property that is not a member of a class or a package (P-09)"); null })) {
             host.unsupported(c, "isInitialized of a property that is not a lateinit member of a class of the user's code, or a top-level lateinit (P-09)"); return null
         }
-        val recv = ref.arguments.firstNotNullOfOrNull { it } ?: run { host.unsupported(c, "isInitialized of a property reference without a receiver"); return null }
+        val recv = classic?.arguments?.firstNotNullOfOrNull { it } ?: rich?.boundValues?.firstOrNull() ?: run { host.unsupported(c, "isInitialized of a property reference without a receiver"); return null }
         val field = Selector(receiverExpr(recv) ?: return null, names.field(prop) ?: return null, host.pos(c))
-        return names.lateinitFlag(prop)?.let { Selector(receiverExpr(recv) ?: return null, it, host.pos(c)) } ?: Binary("!=", field, Ident("nil"), host.pos(c))
+        return names.lateinitFlag(prop)?.let { fieldLoad(prop.backingField,Selector(receiverExpr(recv) ?: return null,it,host.pos(c)),host.pos(c)) } ?: Binary("!=",fieldLoad(prop.backingField,field,host.pos(c)),Ident("nil"),host.pos(c))
     }
 
     /**
@@ -2031,7 +2463,8 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             c.kind == ClassKind.CLASS && c.modality != Modality.FINAL && !TypeMapper.isOpenClass(c) -> no("${c.modality.name.lowercase()} class ${c.name} (S3-07)")
             c.typeParameters.isNotEmpty() && c.kind != ClassKind.CLASS && c.kind != ClassKind.INTERFACE -> no("generic ${c.kind.name.lowercase().replace('_', ' ')} ${c.name}")
             c.declarations.any { it is IrClass && !it.isCompanion } -> c.declarations.filterIsInstance<IrClass>().first { !it.isCompanion }.let { host.unsupported(it, "inner class ${it.name} (S3-06 follow-up: it needs an outer reference)"); false }
-            c.kind != ClassKind.CLASS && c.declarations.any { it is IrClass && it.isCompanion } -> no("companion object of ${c.kind.name.lowercase().replace('_', ' ')} ${c.name} (S3-03 follow-up)")
+            c.kind != ClassKind.CLASS && !names.referenceProperties &&
+                c.declarations.any { it is IrClass && it.isCompanion } -> no("companion object of ${c.kind.name.lowercase().replace('_', ' ')} ${c.name} (S3-03 follow-up)")
             c.kind == ClassKind.INTERFACE && c.declarations.any { it is IrProperty && it.backingField != null } -> no("interface ${c.name} with a property that has a backing field")
             // a Go interface of a binding stub (S5-08, P-46): an open class has the wrappers on its base struct, which call through `self`; a generic class has none
             // P-115: a final generic class whose members have the Go signatures themselves (`class Answer<T> : Accessor<T>`, `Get() T`) needs no wrapper, which is what the generic receiver lacks
@@ -2039,7 +2472,9 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
                 no("generic class ${c.name} that implements a Go interface (S5-08, P-115: only a final generic class whose members have the Go signatures of the interface's methods does, `class Answer<T> : Accessor<T>`)")
             // an `object` is a final class with one instance (P-19, Q164): its pointer is the value that Go sees
             c.kind != ClassKind.CLASS && c.kind != ClassKind.OBJECT && c.kind != ClassKind.INTERFACE && GoImplements.interfaces(c).isNotEmpty() -> no("${c.kind.name.lowercase().replace('_', ' ')} ${c.name} that implements a Go interface (S5-08: only a class, an object or an interface does)")
-            c.superTypes.any { it.classFqName?.asString() !in LIBRARY_SUPERTYPES && !TypeMapper.isException(it) && !(c.kind == ClassKind.ENUM_CLASS && it.classFqName?.asString() == "kotlin.Enum") && userInterface(it) == null && userSuperclass(it) == null && TypeMapper.goClass(it)?.let { g -> GoStub.isInterface(g) } != true } ->
+            c.superTypes.any { it.classFqName?.asString() !in LIBRARY_SUPERTYPES &&
+                !(names.referenceProperties && it.classFqName?.asString() in ChannelMethods.types) &&
+                !(names.referenceProperties && TypeMapper.isJobType(it) && JobDelegation.find(c) != null) && !TypeMapper.isException(it) && !(c.kind == ClassKind.ENUM_CLASS && it.classFqName?.asString() == "kotlin.Enum") && userInterface(it) == null && userSuperclass(it) == null && TypeMapper.goClass(it)?.let { g -> GoStub.isInterface(g) } != true } ->
                 no("${c.name} with a supertype that is not a class or interface of the user's code, or an exception of the standard library")
             else -> true
         }
@@ -2075,7 +2510,7 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         // `@Throws` (P-39): this method is the unexported panicking body, the exported name is the `(T, error)` wrapper written after the members
         names.throwsBody(f)?.let { bodyName ->
             val at = host.pos(f)
-            wrappers += FuncDecl(Receiver(recv, self), name, sig = GoThrows.signature(sig), body = GoThrows.wrapperBody(host.importPkg(Templates.RT), Selector(Ident(recv, at), bodyName, at), sig, at, f.isSuspend), pos = at, doc = host.doc(f))
+            wrappers += FuncDecl(Receiver(recv, self), name, sig = GoThrows.signature(sig), body = GoThrows.wrapperBody(host.importPkg(Templates.RT), Selector(Ident(recv, at), bodyName, at), sig, at, f.isSuspend), pos = at, doc = host.doc(f), traceBridge = true)
             return FuncDecl(Receiver(recv, self), bodyName, sig = host.bodySignature(f, sig), body = host.functionBody(f, body), pos = at)
         }
         // P-113: the member is the Go method with several results
@@ -2125,21 +2560,42 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         return Signature(if (o.isSuspend) listOf(Param(null, TypeMapper.contextType())) + params else params, results)
     }
 
-    /**
-     * A generic member of a final class is the package function `Box_map[T, R any](b *Box[T], f func(T) R) *Box[R]`: Go methods cannot have type
-     * parameters (ADR-0003). The receiver is its first parameter and the type parameters of the class come before those of the function. A generic
-     * member that overrides, is open or abstract, or is in an interface or an open class would have to dispatch virtually, which a package function
-     * cannot: it is reported.
-     */
+    /** Go package functions receive the class arguments followed by the
+     * method arguments. Final methods can use static dispatch even when
+     * their owning class has a virtual interface. */
     private fun liftedMember(c: IrClass, f: IrSimpleFunction, recv: String, self: GoType, classTps: List<TypeParam>): FuncDecl? {
-        if (c.kind != ClassKind.CLASS || TypeMapper.isOpenClass(c) || f.overriddenSymbols.isNotEmpty() || f.modality != Modality.FINAL) {
+        val arrayOverride = !TypeMapper.isOpenClass(c) && f.overriddenSymbols.any {
+            CollectionBases.bulkMember(it.owner) == "CollectionArrayInto"
+        }
+        val finalGeneric = names.referenceProperties && (arrayOverride ||
+            f.modality == Modality.FINAL && f.overriddenSymbols.isEmpty())
+        if ((c.kind != ClassKind.CLASS && !(names.referenceProperties && (c.kind == ClassKind.OBJECT || c.kind == ClassKind.ENUM_CLASS && finalGeneric))) ||
+            !finalGeneric && !isInterceptorMethod(f) && !isContextLookup(f) &&
+                (TypeMapper.isOpenClass(c) || f.overriddenSymbols.isNotEmpty() || f.modality != Modality.FINAL)) {
             host.unsupported(f, genericMember(f)); return null
         }
         val name = names.lifted(f) ?: run { host.unsupported(f, "generic member ${f.name} has no Go function name"); return null }
         val body = f.body as? IrBlockBody ?: run { host.unsupported(f, "member function ${f.name} without a block body"); return null }
         val own = generics.typeParams(f, f) ?: return null
         val sig = host.bodySignature(f, host.signature(f))
-        return FuncDecl(null, name, tparams = classTps + own, sig = Signature(listOf(Param(recv, self)) + sig.params, sig.results, sig.variadic), body = host.functionBody(f, body), pos = host.pos(f), doc = host.doc(f))
+        var receiver = Param(recv, self)
+        var lowered = host.functionBody(f, body)
+        if (TypeMapper.isOpenClass(c) && finalGeneric) {
+            val outer = generateSequence("__kgoOwner") { it + "_" }.first { candidate ->
+                candidate != recv && sig.params.none { it.name == candidate } &&
+                    sig.results.none { it.name == candidate }
+            }
+            val position = host.pos(f)
+            receiver = Param(outer, host.goType(c, c.defaultType) ?: return null)
+            val base = Call(Selector(Ident(outer),names.marker(c) + "_receiver",position),pos=position)
+            lowered = lowered.copy(stmts=listOf(
+                Assign(listOf(Ident(recv)),":=",listOf(base),position),
+                Assign(listOf(Ident("_")),"=",listOf(Ident(recv)),position),
+            ) + lowered.stmts)
+        }
+        return FuncDecl(null,name,tparams=classTps+own,
+            sig=Signature(listOf(receiver)+sig.params,sig.results,sig.variadic),
+            body=lowered,pos=host.pos(f),doc=host.doc(f))
     }
 
     /** A captured value of an anonymous object as a constructor parameter [param], which the constructor stores in the struct field [field] (S3-17). */
@@ -2223,6 +2679,13 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
                 } else if (toSameClass) {
                     val delegate = names.initFunction(target) ?: run { host.unsupported(first, "constructor without a Go name"); return@inFunction null }
                     list += ExprStmt(Call(Ident(delegate), listOf<GoExpr>(Ident(recv)) + args.args, args.ellipsis, pos = at), at)
+                } else if (target.parentAsClass.kotlinFqName.asString() == CoroutineBaseMethods.BASE) {
+                    list += CoroutineBaseMethods.initialize(c, recv, virtual, first, args.args, host, names)
+                        ?: return@inFunction null
+                } else if (target.parentAsClass.kotlinFqName.asString()=="kotlin.coroutines.AbstractCoroutineContextElement") {
+                    val key = args.args.singleOrNull() ?: return@inFunction null
+                    val base = Call(Selector(Ident(host.importPkg(Templates.RT)), "NewContextElement", at), listOf(key), pos=at)
+                    list += Assign(listOf(Selector(Ident(recv),"ContextElementBase",at)),"=",listOf(base),at)
                 } else if (TypeMapper.exceptionName(target.parentAsClass) != null) {
                     list += throwableInit(first, target, args, recv, virtual) ?: return@inFunction null
                 } else {
@@ -2322,7 +2785,72 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             if (first !is IrDelegatingConstructorCall) constructorTrigger(c, p)?.let { out += it } // the class is initialised before its first instance (Q92)
             for (s in pre) host.statement(s, out)
             var literal: GoExpr? = null
-            if (first is IrDelegatingConstructorCall) {
+            if (first is IrDelegatingConstructorCall && CollectionBases.base(c) != null &&
+                first.symbol.owner.parentAsClass.kotlinFqName.asString().let { it == "kotlin.Any" || it in CollectionBases.bases }) {
+                out+=Assign(listOf(Ident(recv)),":=",listOf(Unary("&",CompositeLit(named,stores,p),p)),p)
+                out+=CollectionBases.initialize(c,recv,host,names,p,first) ?:return@inFunction null
+            } else if (first is IrDelegatingConstructorCall && first.symbol.owner.parentAsClass.kotlinFqName.asString() in
+                setOf("kotlin.Number", TypeMapper.ABSTRACT_FLOW)) {
+                literal=Unary("&",CompositeLit(named,stores,p),p)
+            } else if (first is IrDelegatingConstructorCall &&
+                first.symbol.owner.parentAsClass.kotlinFqName.asString() == CoroutineBaseMethods.BASE) {
+                out += Assign(listOf(Ident(recv)), ":=", listOf(Unary("&", CompositeLit(named, stores, p), p)), p)
+                val args = host.callArgs(first, first.symbol.owner, host.pos(first)) ?: return@inFunction null
+                out += CoroutineBaseMethods.initialize(c, recv, false, first, args.args, host, names)
+                    ?: return@inFunction null
+            } else if (first is IrDelegatingConstructorCall && first.symbol.owner.parentAsClass.kotlinFqName.asString()=="kotlin.random.Random") {
+                val bits=c.declarations.filterIsInstance<IrSimpleFunction>().singleOrNull {
+                    it.name.asString()=="nextBits" && !it.isFakeOverride && it.parameters.size==2
+                }
+                val method=bits?.let(names::method) ?:run {
+                    host.unsupported(first,"a Random subclass must implement nextBits")
+                    return@inFunction null
+                }
+                val source=Call(Selector(Ident(host.importPkg(Templates.RT)), "CustomRandom"),
+                    listOf(Selector(Ident(recv),method,p)),pos=p)
+                out+=Assign(listOf(Ident(recv)),":=",listOf(Unary("&",CompositeLit(named,stores,p),p)),p)
+                out+=Assign(listOf(Selector(Ident(recv),"Random")),"=",listOf(source),p)
+            } else if (first is IrDelegatingConstructorCall && first.symbol.owner.parentAsClass.kotlinFqName.asString() in TypeMapper.TIME_SOURCES) {
+                val real=first.symbol.owner.parentAsClass.name.asString()=="AbstractDoubleTimeSource"
+                val unit=first.arguments.filterNotNull().singleOrNull()?.let(host::expr) ?:return@inFunction null
+                val read=c.declarations.filterIsInstance<IrSimpleFunction>().firstOrNull {
+                    it.name.asString()=="read" && !it.isFakeOverride && it.parameters.size==1
+                }
+                val method=read?.let(names::method) ?:run {host.unsupported(first,"time source without a read implementation");return@inFunction null}
+                val reader=Selector(Ident(recv),method,p)
+                val args=listOf(unit,if (real) Ident("nil") else reader,if(real)reader else Ident("nil"))
+                val base=Call(Selector(Ident(host.importPkg(Templates.RT)), "NewTimeSource"),args,pos=p)
+                out+=Assign(listOf(Ident(recv)),":=",listOf(Unary("&",CompositeLit(named,stores,p),p)),p)
+                out+=Assign(listOf(Selector(Ident(recv),"TimeSource")),"=",listOf(base),p)
+            } else if (first is IrDelegatingConstructorCall && first.symbol.owner.parentAsClass.kotlinFqName.asString()=="kotlin.properties.ObservableProperty") {
+                val baseType=c.superTypes.single { it.classFqName?.asString()=="kotlin.properties.ObservableProperty" }
+                val namedBase=(host.goType(c,baseType) as? GoType.Pointer)?.elem as? GoType.Named ?:return@inFunction null
+                val initial=first.arguments.filterNotNull().singleOrNull()?.let(host::expr)?:return@inFunction null
+                val base=Call(Selector(Ident(host.importPkg(Templates.RT)), "NewObservable"),listOf(initial,Ident("nil"),Ident("nil")),targs=namedBase.targs,pos=p)
+                val allocated=Unary("&",CompositeLit(named,stores+KeyValue(Ident("ObservableProperty"),base,p),p),p)
+                out+=Assign(listOf(Ident(recv)),":=",listOf(allocated),p)
+                out += ExprStmt(Call(Selector(Selector(Ident(recv), "ObservableProperty", p),
+                    "BindObservable", p), listOf(Ident(recv)), pos = p), p)
+                for (hook in c.declarations.filterIsInstance<IrSimpleFunction>()) {
+                    if(hook.isFakeOverride) continue
+                    val slot=when(hook.name.asString()) {
+                        "beforeChange" -> "Before"
+                        "afterChange" -> "After"
+                        else -> continue
+                    }
+                    val method=names.method(hook) ?:return@inFunction null
+                    out+=Assign(listOf(Selector(Selector(Ident(recv),"ObservableProperty"),slot)),"=",listOf(Selector(Ident(recv),method)),p)
+                }
+            } else if (first is IrDelegatingConstructorCall && first.symbol.owner.parentAsClass.kotlinFqName.asString() in TypeMapper.DISPATCHER_BASES) {
+                val rt=Ident(host.importPkg(Templates.RT))
+                val base=Call(Selector(rt,"NewContextElement"),listOf(Selector(rt,"DispatcherKey")),pos=p)
+                literal=Unary("&",CompositeLit(named,stores+KeyValue(Ident("ContextElementBase"),base,p),p),p)
+            } else if (first is IrDelegatingConstructorCall && first.symbol.owner.parentAsClass.kotlinFqName.asString()=="kotlin.coroutines.AbstractCoroutineContextElement") {
+                val arg=first.arguments.filterNotNull().singleOrNull() ?: return@inFunction null
+                val key=host.expr(arg) ?: return@inFunction null
+                val base=Call(Selector(Ident(host.importPkg(Templates.RT)), "NewContextElement"),listOf(key),pos=p)
+                literal=Unary("&",CompositeLit(named,stores+KeyValue(Ident("ContextElementBase"),base,p),p),p)
+            } else if (first is IrDelegatingConstructorCall) {
                 val target = first.symbol.owner
                 if (target.parentAsClass != c) { host.unsupported(first, "constructor delegation to another class (S3-06)"); return@inFunction null }
                 val args = host.callArgs(first, target, host.pos(first)) ?: return@inFunction null
@@ -2344,13 +2872,33 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
                 rest = rest.drop(n)
                 literal = Unary("&", CompositeLit(named, elts, p), p)
             }
-            if (literal != null && rest.isEmpty()) {
+            // A lazy singleton must publish its instance even if the whole
+            // initializer fit in the composite literal (for example, a
+            // CoroutineContext.Element whose only storage is its key).
+            // An interface implementation has no call to the collection
+            // superclass. Initialize its forwarding storage after allocation.
+            val initializeView = first !is IrDelegatingConstructorCall && CollectionBases.base(c) != null
+            val jobDelegate = if (names.referenceProperties && first !is IrDelegatingConstructorCall) JobDelegation.find(c) else null
+            if (literal != null && rest.isEmpty() && names.objectInstance(c) == null && !initializeView && jobDelegate == null) {
                 out += Return(listOf(literal), p)
             } else {
                 if (literal != null) out += Assign(listOf(Ident(recv)), ":=", listOf(literal), p)
+                if (initializeView)
+                    out += CollectionBases.initialize(c,recv,host,names,p,null) ?: return@inFunction null
                 // a lazy object is visible to its own initialisers as soon as it is allocated (Q93: the JVM's `INSTANCE` is set before they run)
                 if (c.kind == ClassKind.OBJECT) names.objectInstance(c)?.let { out += Assign(listOf(Ident(it)), "=", listOf(Ident(recv)), p) }
-                for (s in rest) host.statement(s, out)
+                fun linkDelegate() {
+                    val binding = jobDelegate ?: return
+                    val storage = binding.field.correspondingPropertySymbol?.owner?.let(names::field)
+                        ?: delegateField(binding.field)
+                    val target = Selector(Ident(recv),binding.embedded,p)
+                    out += Assign(listOf(target),"=",listOf(Selector(Ident(recv),storage,p)),p)
+                }
+                if (jobDelegate != null && rest.none { it is IrSetField && it.symbol.owner === jobDelegate.field }) linkDelegate()
+                for (s in rest) {
+                    host.statement(s, out)
+                    if (s is IrSetField && s.symbol.owner === jobDelegate?.field) linkDelegate()
+                }
                 out += Return(listOf(Ident(recv)), p)
             }
             Block(out, p)
@@ -2407,6 +2955,9 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             return QualifiedName.expr(names.field(property) ?: run { host.unsupported(at, "property ${property.name} has no Go variable"); return null }, host.pos(at))
         }
         val field = names.field(property) ?: run { host.unsupported(at, "property ${property.name} has no Go field"); return null }
+        if (names.referenceProperties && (property.parent as? IrClass)?.kind == ClassKind.ENUM_CLASS) {
+            return Index(Ident(field), listOf(receiverExpr(receiver) ?: return null), host.pos(at))
+        }
         return Selector(receiverExpr(receiver) ?: return null, field, host.pos(at))
     }
 
@@ -2415,6 +2966,7 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
      * default accessors is read and written as the field, as in a final class.
      */
     private fun accessorMethods(property: IrProperty, receiver: IrExpression?): Boolean {
+        if (names.referenceProperties && TypeMapper.isVolatile(property.backingField)) return true
         if (isEntryVariable(property)) return false // a package variable of an enum entry (P-21)
         if (!names.hasAccessorMethods(property)) return false
         val own = property.parent as? IrClass ?: return true
@@ -2427,7 +2979,7 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
     /** `x.f` for a get or set of the backing field (inside accessors, constructors and initialisers). */
     fun fieldTarget(e: IrFieldAccessExpression): GoExpr? {
         // the delegate of `I by b` is a field without a property (S3-16): `c.base_`
-        if (e.symbol.owner.origin == IrDeclarationOrigin.DELEGATE) return Selector(receiverExpr(e.receiver ?: run { host.unsupported(e, "delegate field without a receiver"); return null }) ?: return null, delegateField(e.symbol.owner), host.pos(e))
+        if (e.symbol.owner.origin == IrDeclarationOrigin.DELEGATE || e.symbol.owner.origin == GoktOrigins.OUTER_RECEIVER) return Selector(receiverExpr(e.receiver ?: run { host.unsupported(e, "delegate field without a receiver"); return null }) ?: return null, delegateField(e.symbol.owner), host.pos(e))
         val property = e.symbol.owner.correspondingPropertySymbol?.owner ?: run { host.unsupported(e, "field ${e.symbol.owner.name} without a property"); return null }
         return selector(e.receiver, property, e)
     }
@@ -2686,12 +3238,20 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
 
     /** `Box_map(b, f)`: the call of a generic member, which is a package function with the receiver first (see [liftedMember]). */
     private fun liftedCall(c: IrCall, callee: IrSimpleFunction, p: SourcePos?): GoExpr? {
-        val cls = callee.parent as? IrClass
-        val fn = names.lifted(callee)
+        val original = if (names.referenceProperties) generateSequence(callee) { node ->
+            if (node.isFakeOverride) node.overriddenSymbols.singleOrNull()?.owner else null
+        }.last() else callee
+        val cls = original.parent as? IrClass
+        val fn = names.lifted(original)
         if (cls == null || fn == null) { host.unsupported(c, "call of generic member ${callee.name} (${genericMember(callee)})"); return null }
         val recvArg = c.arguments[0] ?: run { host.unsupported(c, "member call without a receiver"); return null }
         val args = host.callArgs(c, callee, p) ?: return null
-        val recv = receiverExpr(recvArg) ?: return null
+        // A lifted final method of an open class receives the most
+        // derived object. The base receiver alone cannot implement an
+        // interface containing abstract members of a derived class.
+        val throughSelf = names.referenceProperties && TypeMapper.isOpenClass(cls) &&
+            original.modality == Modality.FINAL && original.overriddenSymbols.isEmpty()
+        val recv = (if (throughSelf) host.expr(recvArg) else receiverExpr(recvArg)) ?: return null
         val sup = generics.supertypeOf(recvArg.type, cls) as? IrSimpleType ?: run { host.unsupported(c, "receiver of ${callee.name} is not a ${cls.name}"); return null }
         val classArgs = sup.arguments.map { (it as? IrTypeProjection)?.type ?: run { host.unsupported(c, "star projection as the receiver type of ${callee.name}"); return null } }
         val ownArgs = c.typeArguments.map { it ?: run { host.unsupported(c, "call of ${callee.name} without all its type arguments"); return null } }
@@ -2742,6 +3302,13 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
     private fun enumCall(c: IrCall, callee: IrSimpleFunction): GoExpr? {
         val owner = (callee.parent as IrClass).let { enumOfEntry(it) ?: it }
         val p = host.pos(c)
+        // Kotlin folds a direct Enum.ENTRY.name to a string constant.
+        // Neither constructing the entry nor calling its toString is
+        // necessary. Other receivers still have to be evaluated.
+        if (names.referenceProperties && callee.name.asString() == "<get-name>") {
+            val literal = c.arguments.firstOrNull() as? IrGetEnumValue
+            if (literal != null) return BasicLit.string(literal.symbol.owner.name.asString(), p)
+        }
         val int = GoType.Named(null, "int")
         fun receiver(i: Int = 0): GoExpr? = host.expr(c.arguments[i] ?: run { host.unsupported(c, "call of ${callee.name} without a receiver"); return null })
         return when (callee.name.asString()) {
@@ -2751,7 +3318,12 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
             }
             "values", "<get-entries>" -> {
                 val entries = names.enumEntriesVar(owner) ?: run { host.unsupported(c, "enum ${owner.name} has no entries (kotlin.enums.EnumEntries is missing from the stdlib)"); return null }
-                if (callee.name.asString() == "values") Call(Selector(Ident(host.importPkg("slices")), "Clone"), listOf(QualifiedName.expr(entries, p)), pos = p) else QualifiedName.expr(entries, p)
+                val table=initializedEnum(owner, QualifiedName.expr(entries,p), p)
+                when {
+                    callee.name.asString()=="values" -> Call(Selector(Ident(host.importPkg("slices")),"Clone"),listOf(table),pos=p)
+                    TypeMapper.isObjectList(c.type) -> Call(Selector(Ident(host.importPkg(Templates.RT)),"EnumList"),listOf(table),pos=p)
+                    else -> table
+                }
             }
             // `name` is the entry-name table; when the enum overrides toString, String() is the override, so the table is read directly (S3-20)
             "<get-name>" -> if (!enumOverridesString(owner)) Call(Selector(receiver() ?: return null, "String", p), emptyList(), pos = p)
@@ -2763,9 +3335,18 @@ class ClassCodegen(private val host: ClassHost, private val names: GoNaming) {
         }
     }
 
-    /** The Go constant of an enum entry that is read (`Color.RED`). */
+    fun initializedEnum(c: IrClass, value: GoExpr, pos: SourcePos?): GoExpr {
+        val init = names.enumInitializer(c) ?: return value
+        val guard = Selector(Ident(host.importPkg(Templates.RT)), "InitializedEnum", pos)
+        return Call(guard, listOf(QualifiedName.expr(init, pos), value), pos = pos)
+    }
+
+    /** A named Go constant remains usable in Go switch cases. Kotlin
+     * reads additionally trigger initialization when an entry has state. */
     fun enumValue(e: IrGetEnumValue): GoExpr? =
-        names.enumEntry(e.symbol.owner)?.let { QualifiedName.expr(it, host.pos(e)) } ?: run { host.unsupported(e, "enum entry ${e.symbol.owner.name} has no Go name"); null }
+        names.enumEntry(e.symbol.owner)?.let {
+            initializedEnum(e.symbol.owner.parent as IrClass, QualifiedName.expr(it, host.pos(e)), host.pos(e))
+        } ?: run { host.unsupported(e, "enum entry ${e.symbol.owner.name} has no Go name"); null }
 
     /** `recv.X = v` for a call of the default setter of a member property; null when [c] is something else. */
     fun defaultSetter(c: IrCall): Pair<IrProperty, GoExpr>? {
@@ -3053,7 +3634,7 @@ internal fun enumArgumentHeads(c: IrClass, e: IrEnumEntry): List<EntryArguments>
 }
 
 /** Library supertypes a class of the user's code may name: no Go interface, the methods they ask for are the overrides of [StdlibMembers]. */
-private val LIBRARY_SUPERTYPES = setOf("kotlin.Any", "kotlin.Comparable", "kotlin.collections.Iterator", "kotlin.collections.Iterable", "kotlin.AutoCloseable", "kotlin.Closeable", "kotlin.Comparator")
+private val LIBRARY_SUPERTYPES = TypeMapper.DISPATCHER_BASES + setOf(CoroutineBaseMethods.BASE, TypeMapper.SHARING_STARTED, "kotlinx.coroutines.CopyableThrowable", "kotlinx.coroutines.Incomplete", "kotlinx.coroutines.Delay", "kotlinx.coroutines.DisposableHandle", "kotlinx.coroutines.CoroutineScope", "kotlinx.coroutines.CoroutineExceptionHandler") + TypeMapper.FLOW_BASES + TypeMapper.THREAD_CONTEXT_ELEMENTS + TypeMapper.RANGE_INTERFACES + TypeMapper.CONTEXT_KEY_BASES + TypeMapper.TIME_SOURCES + CollectionBases.bases.keys + setOf(TypeMapper.CODE_POINT_ITERATOR, TypeMapper.CODE_POINT_SEQUENCE, "kotlin.Number","kotlin.coroutines.ContinuationInterceptor","kotlin.CharSequence","kotlin.coroutines.debug.StackTraceRecoverable","kotlinx.coroutines.CoroutineDispatcher","kotlinx.coroutines.Runnable","kotlin.sequences.Sequence","kotlin.random.Random","kotlin.text.Appendable","kotlin.collections.RandomAccess","kotlin.time.Clock","kotlin.properties.ObservableProperty","kotlin.properties.ReadOnlyProperty","kotlin.properties.ReadWriteProperty","kotlin.properties.PropertyDelegateProvider","kotlin.coroutines.AbstractCoroutineContextElement", "kotlin.coroutines.Continuation", "kotlin.coroutines.CoroutineContext.Key", "kotlin.coroutines.CoroutineContext.Element", "kotlin.Any", "kotlin.Comparable", "kotlin.collections.Iterator", "kotlin.collections.Iterable", "kotlin.AutoCloseable", "kotlin.Closeable", "kotlin.Comparator")
 
 /**
  * True when the initialisers of [c] are constants only: after `ClassLowering` they are the stores at the start of its constructors, and

@@ -102,7 +102,7 @@ class WhenLowering : GoktLowering {
         w.branches.removeAt(w.branches.size - 1)
         val tail = w.branches.lastOrNull() ?: return
         val cond = tail.condition
-        if (!TypeMapper.isUnit(w.type)) tail.condition = IrConstImpl(cond.startOffset, cond.endOffset, cond.type, IrConstKind.Boolean, true)
+        if (!TypeMapper.isUnit(w.type)) tail.condition = makeConst(cond.startOffset, cond.endOffset, cond.type, IrConstKind.Boolean, true)
     }
 
     /**
@@ -164,8 +164,13 @@ class WhenLowering : GoktLowering {
         if (c is IrWhen && c.origin == IrStatementOrigin.OROR && c.branches.size == 2) return typeTests(c.branches[0].condition, subject) && typeTests(c.branches[1].result, subject)
         if (c is IrCall && c.origin == IrStatementOrigin.EQEQ && c.arguments.size == 2) {
             val obj = (c.arguments[1] as? IrGetObjectValue)?.symbol?.owner ?: return false
+            // All context keys share one carrier; only the key object identifies an element.
+            if (TypeMapper.isContextKey(obj)) return false
             return (c.arguments[0] as? IrGetValue)?.symbol == subject.symbol && obj.declarations.none { it is IrSimpleFunction && !it.isFakeOverride && it.origin != IrDeclarationOrigin.GENERATED_DATA_CLASS_MEMBER && it.name.asString() == "equals" }
         }
+        // Several Kotlin types share one Go carrier. They require the
+        // normal classifier check, not a Go type switch on that carrier.
+        if (c is IrTypeOperatorCall && TypeMapper.needsRuntimeTest(c.typeOperand)) return false
         return c is IrTypeOperatorCall && c.operator == IrTypeOperator.INSTANCEOF && (c.argument as? IrGetValue)?.symbol == subject.symbol
     }
 

@@ -1,0 +1,14 @@
+{
+  "format": "kotlin-go.kmd.link",
+  "major": 1,
+  "minor": 0,
+  "fragment": "cc47a792cb9fe203b33ffe438b1b110c499748fbea93f918f58ebe28af2c6939",
+  "bridgeAbi": 1,
+  "slots": [
+    {"declaration": 7, "access": "call"},
+    {"declaration": 9, "access": "get"},
+    {"declaration": 9, "access": "set"},
+    {"declaration": 10, "access": "call"},
+    {"declaration": 20, "access": "call"}
+  ]
+}

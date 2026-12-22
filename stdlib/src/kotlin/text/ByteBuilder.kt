@@ -13,11 +13,11 @@ import gokotlin.internal.GoIntrinsic
  * its capacity. [toByteArray] is a copy.
  */
 public class ByteBuilder {
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewByteBuilder(0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewByteBuilder(0)")
     public constructor()
 
     /** A buffer with room for [capacity] bytes. */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewByteBuilder(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewByteBuilder(\$0)")
     public constructor(capacity: Int)
 
     /** The number of bytes held. */

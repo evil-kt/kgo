@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"unicode"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
-	"github.com/CaspianVahagn/gokotlin/rt/strutil"
+	"github.com/evil-kt/kgo/rt"
+	"github.com/evil-kt/kgo/rt/strutil"
 )
 
 //line local_class.kt:2:1

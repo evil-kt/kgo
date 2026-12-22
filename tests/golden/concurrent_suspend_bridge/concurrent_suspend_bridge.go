@@ -10,7 +10,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line concurrent_suspend_bridge.kt:13:1

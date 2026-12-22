@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line realworld_stdlib_gaps.kt:7:1

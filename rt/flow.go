@@ -14,17 +14,16 @@ type Flow[T any] func(ctx context.Context, emit func(context.Context, T))
 // that never suspends (`while (true) emit(i++)`) ends with the cancellation of the collector.
 func NewFlow[T any](block func(ctx context.Context, emit func(context.Context, T))) Flow[T] {
 	return func(ctx context.Context, emit func(context.Context, T)) {
+		if f, ok := ctx.(*Frame); ok {
+			block(ctx, safeCollector(f.Context, emit))
+			return
+		}
 		block(ctx, func(ctx context.Context, v T) {
 			ThrowIfCancelled(ctx)
 			emit(ctx, v)
 		})
 	}
 }
-
-// flowAbort is the panic value with which a collector stops its upstream (`take`, `first`; Kotlin's AbortFlowException). It is not a Throwable and each
-// collection makes its own, so a `catch` of the program's exceptions converts it only like any foreign panic and only the collector that raised it
-// recovers it. The upstream's `finally` blocks run while it unwinds.
-type flowAbort struct{ n int }
 
 // recoverAbort is deferred by the collector that panics with token: it swallows that panic and passes on any other.
 func recoverAbort(token *flowAbort) {
@@ -42,7 +41,34 @@ func FlowTake[T any](upstream Flow[T], count int) Flow[T] {
 		panic(NewIllegalArgumentException(Ptr("Requested element count "+strconv.Itoa(count)+" should be positive"), nil))
 	}
 	return func(ctx context.Context, emit func(context.Context, T)) {
-		token := &flowAbort{}
+		if _, ok := ctx.(*Frame); ok {
+			MachineUnit(ctx, func(f *Frame) {
+				token := newFlowAbort()
+				taken := 0
+				f.OnExit(func(_ *Frame) {
+					if r := f.TakeFailure(); r != nil && r != token {
+						panic(r)
+					}
+				})
+				upstream(f, func(c context.Context, v T) {
+					MachineUnit(c, func(inner *Frame) {
+						if taken >= count {
+							panic(token)
+						}
+						taken++
+						emit(inner, v)
+						inner.Then(1, func() {
+							if taken >= count {
+								panic(token)
+							}
+						})
+					})
+				})
+				f.Then(1, f.End)
+			})
+			return
+		}
+		token := newFlowAbort()
 		taken := 0
 		defer recoverAbort(token)
 		upstream(ctx, func(ctx context.Context, v T) {
@@ -80,18 +106,46 @@ func FlowDrop[T any](upstream Flow[T], count int) Flow[T] {
 func FlowFirst[T any](ctx context.Context, f Flow[T]) T {
 	var result T
 	found := false
-	token := &flowAbort{}
-	func() {
-		defer recoverAbort(token)
-		f(ctx, func(ctx context.Context, v T) {
-			result, found = v, true
-			panic(token)
-		})
-	}()
-	if !found {
-		panic(NewNoSuchElementException(Ptr("Expected at least one element"), nil))
+	token := newFlowAbort()
+	accept := func(_ context.Context, v T) {
+		result, found = v, true
+		panic(token)
 	}
-	return result
+	value := func() T {
+		if !found {
+			panic(NewNoSuchElementException(Ptr("Expected at least one element"), nil))
+		}
+		return result
+	}
+	if _, ok := ctx.(*Frame); ok {
+		return Machine[T](ctx, func(frame *Frame) {
+			frame.OnExit(func(_ *Frame) {
+				if r := frame.TakeFailure(); r == token {
+					// Upstream finally blocks can suspend and consume a
+					// cancellation exception while their job stays cancelled.
+					ThrowIfCancelled(frame.Context)
+					ReturnValue(frame, result)
+				} else if r != nil {
+					panic(r)
+				}
+			})
+			f(frame, accept)
+			// An upstream may have caught the short-circuit exception.
+			frame.Then(1, func() { ReturnValue(frame, value()) })
+		})
+	}
+	func() {
+		defer func() {
+			if failure := recover(); failure != nil {
+				if failure != token {
+					panic(failure)
+				}
+				ThrowIfCancelled(ctx)
+			}
+		}()
+		f(ctx, accept)
+	}()
+	return value()
 }
 
 // FlowCollect is `collect()` without a collector: the flow runs for its effects.

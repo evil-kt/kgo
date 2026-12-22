@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line reified_zero_value.kt:16:1

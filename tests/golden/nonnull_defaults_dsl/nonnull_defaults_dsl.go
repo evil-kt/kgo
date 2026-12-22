@@ -8,7 +8,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line nonnull_defaults_dsl.kt:17:1

@@ -1,0 +1,481 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kotlin/Go portable metadata fragment v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "kotlin-go.kmd"},
+    "major": {"const": 1},
+    "minor": {"type": "integer", "minimum": 0, "maximum": 65534},
+    "requires": {
+      "type": "array",
+      "items": {"type": "string", "maxLength": 64, "minLength": 1, "pattern": "^[a-z][a-z0-9.-]*$"},
+      "maxItems": 32,
+      "uniqueItems": true
+    },
+    "extensions": {"type": "object", "properties": {}, "additionalProperties": true},
+    "module": {"$ref": "#/$defs/package"},
+    "package": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64},
+    "goPackage": {"$ref": "#/$defs/package"},
+    "unit": {"type": "string", "maxLength": 512, "minLength": 1, "pattern": "^[^\\u0000-\\u001F\\u007F/\\\\]+\\.kt$"},
+    "types": {"type": "array", "items": {"$ref": "#/$defs/type"}, "maxItems": 65535},
+    "goTypes": {"type": "array", "items": {"$ref": "#/$defs/goType"}, "maxItems": 65535},
+    "goFacts": {"type": "array", "items": {"$ref": "#/$defs/goFact"}, "maxItems": 65535},
+    "goAliases": {"type": "array", "items": {"$ref": "#/$defs/goAlias"}, "maxItems": 65535},
+    "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256},
+    "declarations": {"type": "array", "items": {"$ref": "#/$defs/declaration"}, "maxItems": 65535}
+  },
+  "required": ["format", "major", "minor", "requires", "module", "package", "goPackage", "unit", "types", "declarations"],
+  "$defs": {
+    "name": {"type": "string", "maxLength": 512, "minLength": 1, "pattern": "^[^\\u0000-\\u001F\\u007F/\\\\]+$"},
+    "index": {"type": "integer", "minimum": 0, "maximum": 65534},
+    "package": {
+      "type": "string",
+      "maxLength": 2048,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.~+\\-]+(/[A-Za-z0-9_.~+\\-]+)*$"
+    },
+    "classifier": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "module": {"oneOf": [{"$ref": "#/$defs/package"}, {"const": "@kotlin"}]},
+        "package": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64},
+        "path": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64, "minItems": 1}
+      },
+      "required": ["module", "package", "path"]
+    },
+    "projection": {
+      "oneOf": [
+        {"$ref": "#/$defs/index"},
+        {"const": "*"},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"in": {"$ref": "#/$defs/index"}},
+          "required": ["in"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"out": {"$ref": "#/$defs/index"}},
+          "required": ["out"]
+        }
+      ]
+    },
+    "type": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "class"},
+            "classifier": {"$ref": "#/$defs/classifier"},
+            "args": {"type": "array", "items": {"$ref": "#/$defs/projection"}, "maxItems": 256},
+            "nullable": {"type": "boolean"},
+            "aliases": {"type": "array", "items": {"$ref": "#/$defs/classifier"}, "maxItems": 64},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256}
+          },
+          "required": ["kind", "classifier"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "parameter"},
+            "depth": {"type": "integer", "minimum": 0, "maximum": 64},
+            "index": {"type": "integer", "minimum": 0, "maximum": 255},
+            "nullable": {"type": "boolean"},
+            "aliases": {"type": "array", "items": {"$ref": "#/$defs/classifier"}, "maxItems": 64},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256}
+          },
+          "required": ["kind", "depth", "index"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "native"},
+            "go": {"$ref": "#/$defs/index"},
+            "spellings": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 64, "uniqueItems": true},
+            "nullable": {"type": "boolean"},
+            "aliases": {"type": "array", "items": {"$ref": "#/$defs/classifier"}, "maxItems": 64},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256}
+          },
+          "required": ["kind", "go"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "function"},
+            "receiver": {"$ref": "#/$defs/index"},
+            "context": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 256},
+            "params": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 256},
+            "result": {"$ref": "#/$defs/index"},
+            "suspend": {"type": "boolean"},
+            "nullable": {"type": "boolean"},
+            "aliases": {"type": "array", "items": {"$ref": "#/$defs/classifier"}, "maxItems": 64},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256}
+          },
+          "required": ["kind", "params", "result"]
+        }
+      ]
+    },
+    "method": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "package": {"$ref": "#/$defs/package"},
+        "signature": {"$ref": "#/$defs/index"}
+      },
+      "required": ["name", "signature"]
+    },
+    "goType": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "basic"},
+            "name": {
+              "enum": [
+                "bool",
+                "int",
+                "int8",
+                "int16",
+                "int32",
+                "int64",
+                "uint",
+                "uint8",
+                "uint16",
+                "uint32",
+                "uint64",
+                "uintptr",
+                "float32",
+                "float64",
+                "complex64",
+                "complex128",
+                "string",
+                "unsafe.Pointer"
+              ]
+            }
+          },
+          "required": ["kind", "name"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "defined"},
+            "package": {"oneOf": [{"$ref": "#/$defs/package"}, {"const": "@builtin"}]},
+            "name": {"$ref": "#/$defs/name"},
+            "args": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 256}
+          },
+          "required": ["kind", "package", "name"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"kind": {"enum": ["pointer", "slice"]}, "element": {"$ref": "#/$defs/index"}},
+          "required": ["kind", "element"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "array"},
+            "element": {"$ref": "#/$defs/index"},
+            "length": {"type": "string", "maxLength": 19, "minLength": 1, "pattern": "^(0|[1-9][0-9]*)$"}
+          },
+          "required": ["kind", "element", "length"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"kind": {"const": "map"}, "key": {"$ref": "#/$defs/index"}, "value": {"$ref": "#/$defs/index"}},
+          "required": ["kind", "key", "value"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "channel"},
+            "direction": {"enum": ["both", "send", "recv"]},
+            "element": {"$ref": "#/$defs/index"}
+          },
+          "required": ["kind", "direction", "element"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "function"},
+            "params": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 256},
+            "results": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 256},
+            "variadic": {"type": "boolean"}
+          },
+          "required": ["kind", "params", "results", "variadic"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "interface"},
+            "methods": {"type": "array", "items": {"$ref": "#/$defs/method"}, "maxItems": 4096}
+          },
+          "required": ["kind", "methods"]
+        }
+      ]
+    },
+    "goAlias": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "package": {"$ref": "#/$defs/package"},
+        "name": {"$ref": "#/$defs/name"},
+        "args": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 256},
+        "target": {"$ref": "#/$defs/index"}
+      },
+      "required": ["package", "name", "target"]
+    },
+    "goFact": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subject": {"$ref": "#/$defs/index"},
+        "methods": {"type": "array", "items": {"$ref": "#/$defs/method"}, "maxItems": 4096},
+        "underlying": {"$ref": "#/$defs/index"}
+      },
+      "required": ["subject", "methods"]
+    },
+    "annotation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "classifier": {"$ref": "#/$defs/classifier"},
+        "site": {"enum": ["file", "declaration", "getter", "setter", "parameter", "field", "receiver", "type"]},
+        "arguments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": {"$ref": "#/$defs/name"},
+              "defaulted": {"type": "boolean"},
+              "value": {"$ref": "#/$defs/annotationValue"}
+            },
+            "required": ["name", "value"]
+          },
+          "maxItems": 256
+        }
+      },
+      "required": ["classifier", "site", "arguments"]
+    },
+    "annotationValue": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "String",
+                "Char",
+                "Byte",
+                "Short",
+                "Int",
+                "Long",
+                "UByte",
+                "UShort",
+                "UInt",
+                "ULong",
+                "Float",
+                "Double",
+                "Boolean"
+              ]
+            },
+            "text": {"type": "string", "maxLength": 65535}
+          },
+          "required": ["kind", "text"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "enum"},
+            "classifier": {"$ref": "#/$defs/classifier"},
+            "entry": {"$ref": "#/$defs/name"}
+          },
+          "required": ["kind", "classifier", "entry"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"kind": {"const": "class"}, "type": {"$ref": "#/$defs/index"}},
+          "required": ["kind", "type"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"kind": {"const": "annotation"}, "value": {"$ref": "#/$defs/annotation"}},
+          "required": ["kind", "value"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"const": "array"},
+            "items": {"type": "array", "items": {"$ref": "#/$defs/annotationValue"}, "maxItems": 4096}
+          },
+          "required": ["kind", "items"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"kind": {"const": "unavailable"}},
+          "required": ["kind"]
+        }
+      ]
+    },
+    "parameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": {"enum": ["instance", "extension", "context", "value"]},
+        "name": {"$ref": "#/$defs/name"},
+        "type": {"$ref": "#/$defs/index"},
+        "optional": {"type": "boolean"},
+        "varargElement": {"$ref": "#/$defs/index"},
+        "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256}
+      },
+      "required": ["role", "type"]
+    },
+    "generic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "variance": {"enum": ["in", "out", "invariant"]},
+        "reified": {"type": "boolean"},
+        "bounds": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 256, "minItems": 1},
+        "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256}
+      },
+      "required": ["name", "bounds"]
+    },
+    "declaration": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "owner": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64},
+            "name": {"$ref": "#/$defs/name"},
+            "visibility": {"enum": ["public", "protected"]},
+            "generics": {"type": "array", "items": {"$ref": "#/$defs/generic"}, "maxItems": 256},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256},
+            "kind": {"enum": ["class", "interface", "object", "enum", "annotation"]},
+            "modality": {"enum": ["final", "open", "abstract", "sealed"]},
+            "supers": {"type": "array", "items": {"$ref": "#/$defs/index"}, "maxItems": 256},
+            "flags": {
+              "type": "array",
+              "items": {"enum": ["inner", "value", "data", "fun"]},
+              "maxItems": 4,
+              "uniqueItems": true
+            }
+          },
+          "required": ["kind", "name", "visibility", "modality"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "owner": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64},
+            "name": {"$ref": "#/$defs/name"},
+            "visibility": {"enum": ["public", "protected"]},
+            "generics": {"type": "array", "items": {"$ref": "#/$defs/generic"}, "maxItems": 256},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256},
+            "kind": {"const": "alias"},
+            "type": {"$ref": "#/$defs/index"}
+          },
+          "required": ["kind", "name", "visibility", "type"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "owner": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64},
+            "name": {"$ref": "#/$defs/name"},
+            "visibility": {"enum": ["public", "protected"]},
+            "generics": {"type": "array", "items": {"$ref": "#/$defs/generic"}, "maxItems": 256},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256},
+            "kind": {"const": "entry"}
+          },
+          "required": ["kind", "name", "visibility"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "owner": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64},
+            "name": {"const": "<init>"},
+            "visibility": {"enum": ["public", "protected"]},
+            "generics": {"type": "array", "items": {"$ref": "#/$defs/generic"}, "maxItems": 256},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256},
+            "kind": {"const": "constructor"},
+            "primary": {"type": "boolean"},
+            "parameters": {"type": "array", "items": {"$ref": "#/$defs/parameter"}, "maxItems": 1024},
+            "type": {"$ref": "#/$defs/index"}
+          },
+          "required": ["kind", "name", "owner", "visibility", "type"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "owner": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64},
+            "name": {"$ref": "#/$defs/name"},
+            "visibility": {"enum": ["public", "protected"]},
+            "generics": {"type": "array", "items": {"$ref": "#/$defs/generic"}, "maxItems": 256},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256},
+            "type": {"$ref": "#/$defs/index"},
+            "parameters": {"type": "array", "items": {"$ref": "#/$defs/parameter"}, "maxItems": 1024},
+            "modality": {"enum": ["final", "open", "abstract", "sealed"]},
+            "kind": {"const": "property"},
+            "setter": {"enum": ["public", "protected", "internal", "private"]},
+            "flags": {
+              "type": "array",
+              "items": {"enum": ["lateinit", "const", "override", "delegated", "inline"]},
+              "maxItems": 5,
+              "uniqueItems": true
+            }
+          },
+          "required": ["kind", "name", "visibility", "type", "modality"]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "owner": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64},
+            "name": {"$ref": "#/$defs/name"},
+            "visibility": {"enum": ["public", "protected"]},
+            "generics": {"type": "array", "items": {"$ref": "#/$defs/generic"}, "maxItems": 256},
+            "annotations": {"type": "array", "items": {"$ref": "#/$defs/annotation"}, "maxItems": 256},
+            "type": {"$ref": "#/$defs/index"},
+            "parameters": {"type": "array", "items": {"$ref": "#/$defs/parameter"}, "maxItems": 1024},
+            "modality": {"enum": ["final", "open", "abstract", "sealed"]},
+            "kind": {"const": "function"},
+            "flags": {
+              "type": "array",
+              "items": {"enum": ["suspend", "inline", "operator", "infix", "override", "external"]},
+              "maxItems": 6,
+              "uniqueItems": true
+            }
+          },
+          "required": ["kind", "name", "visibility", "type", "modality"]
+        }
+      ]
+    }
+  }
+}

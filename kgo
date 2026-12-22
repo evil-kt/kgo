@@ -1,0 +1,59 @@
+#!/bin/sh
+# Project launcher. MixGo can also be used directly with the Go SDK.
+set -eu
+repo=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+if [ "${1:-}" = bootstrap ]; then
+    shift
+    if [ -n "${JAVA_HOME:-}" ]; then
+        PATH="$JAVA_HOME/bin:$PATH"
+    elif [ -x /usr/libexec/java_home ]; then
+        PATH="$(/usr/libexec/java_home -v 25)/bin:$PATH"
+    fi
+    if ! command -v go >/dev/null; then
+        for sdk in "$repo/build/sdk/go1.27.5" "$HOME/go/go1.27.5" "$HOME/go/go1.27.0" "$HOME/go/go1.26.5"; do
+            if [ -x "$sdk/bin/go" ]; then
+                PATH="$sdk/bin:$PATH"
+                break
+            fi
+        done
+    fi
+    export PATH
+    exec python3 -B "$repo/toolchain/build.py" "$@"
+fi
+if [ "${1:-}" = matrix ]; then
+    shift
+    exec python3 -B "$repo/toolchain/matrix.py" "$@"
+fi
+if [ ! -f "$repo/build/kgo/activate" ]; then
+    echo 'Run ./kgo bootstrap --fetch first, or use --jars /path/to/jars for offline builds.' >&2
+    exit 1
+fi
+. "$repo/build/kgo/activate"
+if [ "${1:-}" = bundle ]; then
+    shift
+    exec python3 -B "$repo/toolchain/bundle.py" "$@"
+fi
+if [ "${1:-}" = inventory ]; then
+    shift
+    exec python3 -B "$repo/toolchain/stdlib/inventory.py" "$@"
+fi
+if [ "${1:-}" = upstream ]; then
+    shift
+    exec python3 -B "$repo/toolchain/tests/upstream/run.py" "$@"
+fi
+if [ "${1:-}" = diagnostics ]; then
+    shift
+    exec python3 -B "$repo/toolchain/tests/diagnostics/run.py" "$@"
+fi
+if [ "${1:-}" = conformance ]; then
+    shift
+    exec python3 -B "$repo/toolchain/tests/conformance.py" "$@"
+fi
+if [ "${1:-}" = check ]; then
+    GOTOOLCHAIN=local "$MIXGO_SDK/bin/go" -C "$repo/amigos/peer" test -count=1 ./...
+    for suite in "$repo"/toolchain/tests/verify*.py; do
+        python3 -B "$suite"
+    done
+    exit 0
+fi
+exec go "$@"

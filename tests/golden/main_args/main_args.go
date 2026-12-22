@@ -7,7 +7,7 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line main_args.kt:2:1

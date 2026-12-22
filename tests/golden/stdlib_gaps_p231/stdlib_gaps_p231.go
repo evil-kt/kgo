@@ -5,8 +5,8 @@ package main
 import (
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
-	"github.com/CaspianVahagn/gokotlin/rt/strutil"
+	"github.com/evil-kt/kgo/rt"
+	"github.com/evil-kt/kgo/rt/strutil"
 )
 
 //line stdlib_gaps_p231.kt:3:1

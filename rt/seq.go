@@ -290,7 +290,7 @@ func SeqToList[T any](s iter.Seq[T]) []T {
 func SeqSortedBy[T, K any](s iter.Seq[T], selector func(T) K) iter.Seq[T] {
 	return func(yield func(T) bool) {
 		out := SeqToList(s)
-		slices.SortStableFunc(out, func(a, b T) int { return Compare(selector(a), selector(b)) })
+		slices.SortStableFunc(out, func(a, b T) int { return CompareValues(selector(a), selector(b)) })
 		for _, x := range out {
 			if !yield(x) {
 				return
@@ -364,5 +364,18 @@ func SeqBytes(seq iter.Seq[[]int8]) iter.Seq[[]byte] {
 	}
 	return func(yield func([]byte) bool) {
 		seq(func(b []int8) bool { return yield(Bytes(b)) })
+	}
+}
+
+func SeqIndexedValues[T any](source iter.Seq[T]) iter.Seq[IndexedValue[T]] {
+	return func(yield func(IndexedValue[T]) bool) {
+		for index, value := range SeqIndexed(source) {
+			if index > 2147483647 {
+				panic(NewArithmeticException(Ptr("Index overflow has happened."), nil))
+			}
+			if !yield(IndexedValue[T]{Index: index, Value: value}) {
+				return
+			}
+		}
 	}
 }

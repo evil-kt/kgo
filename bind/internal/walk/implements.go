@@ -5,7 +5,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/bind/internal/model"
+	"github.com/evil-kt/kgo/bind/internal/model"
 	"golang.org/x/tools/go/packages"
 )
 

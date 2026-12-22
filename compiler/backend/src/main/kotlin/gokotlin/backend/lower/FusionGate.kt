@@ -123,7 +123,7 @@ object FusionGate {
      */
     val WHITELIST: Set<String> = linkedSetOf(
         "kotlin.String.<get-length>/1", "kotlin.String.isEmpty/1", "kotlin.String.plus/2", "kotlin.String.compareTo/2", "kotlin.String.hashCode/1", "kotlin.String.toString/1",
-        "kotlin.uppercase/1", "kotlin.lowercase/1",
+        "kotlin.text.uppercase/1", "kotlin.text.lowercase/1",
         "kotlin.text.uppercase/1", "kotlin.text.lowercase/1", "kotlin.text.trim/1", "kotlin.text.startsWith/2", "kotlin.text.endsWith/2", "kotlin.text.contains/2",
         "kotlin.text.isBlank/1", "kotlin.text.isNotBlank/1", "kotlin.text.isNotEmpty/1", "kotlin.text.isEmpty/1", "kotlin.text.toIntOrNull/1", "kotlin.text.toLongOrNull/1",
         "kotlin.text.toDoubleOrNull/1",

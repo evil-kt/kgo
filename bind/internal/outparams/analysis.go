@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"path/filepath"
+	"slices"
 
 	"golang.org/x/tools/go/ssa"
 )
@@ -48,6 +49,7 @@ type key struct {
 	idx        int
 	st         state
 	known, val uint32
+	field      int // one-based interface field when the argument is a receiver
 }
 
 // summary is what a function does with the value of one root parameter.
@@ -179,6 +181,7 @@ type fnAnalysis struct {
 	e      *engine
 	fn     *ssa.Function
 	st     map[ssa.Value]state
+	fields []int // interface slots in the method receiver
 	tup    map[ssa.Value][]state
 	out    summary
 	work   []ssa.Instruction
@@ -256,7 +259,11 @@ func (e *engine) analyse(k key) *summary {
 		}
 		root = fn.FreeVars[-1-k.idx]
 	}
-	a.set(root, k.st)
+	if k.field > 0 {
+		a.receiverField(k.field - 1)
+	} else {
+		a.set(root, k.st)
+	}
 	for len(a.work) > 0 {
 		in := a.work[0]
 		a.work = a.work[1:]
@@ -274,6 +281,18 @@ func (a *fnAnalysis) set(v ssa.Value, s state) {
 	}
 	a.st[v] |= s
 	a.enqueueReferrers(v)
+}
+
+// A method may put its interface argument in a receiver field for a
+// helper to dispatch on. Keep the receiver and slot paired. Tainting the
+// receiver itself would turn unrelated field reads into writes or calls.
+func (a *fnAnalysis) receiverField(field int) {
+	pos, found := slices.BinarySearch(a.fields, field)
+	if found {
+		return
+	}
+	a.fields = slices.Insert(a.fields, pos, field)
+	a.enqueueReferrers(a.fn.Params[0])
 }
 
 func (a *fnAnalysis) setTuple(v ssa.Value, ts []state) {
@@ -409,6 +428,9 @@ func (a *fnAnalysis) step(instr ssa.Instruction) {
 			a.set(in, out)
 		}
 	case *ssa.FieldAddr:
+		if len(a.fields) != 0 && in.X == a.fn.Params[0] && slices.Contains(a.fields, in.Field) {
+			a.set(in, sIface<<cellShift)
+		}
 		if a.get(in.X)&(sPtr|sInto) != 0 {
 			a.set(in, sInto)
 		}
@@ -487,6 +509,11 @@ func (a *fnAnalysis) step(instr ssa.Instruction) {
 		switch addr := in.Addr.(type) {
 		case *ssa.Alloc: // a local variable (also one a closure captures)
 			a.set(addr, (vs&direct)<<cellShift)
+		case *ssa.FieldAddr:
+			if vs&sIface != 0 && a.fn.Signature.Recv() != nil && addr.X == a.fn.Params[0] {
+				a.receiverField(addr.Field)
+			}
+			a.escape(vs)
 		case *ssa.IndexAddr:
 			if vs&sIface != 0 {
 				switch x := addr.X.(type) {
@@ -800,6 +827,15 @@ func (a *fnAnalysis) call(c *ssa.CallCommon, v *ssa.Call, pos token.Pos) {
 		}
 		return
 	}
+	// reflect.TypeAssert[I] returns (I, bool). Only a later dynamic
+	// dispatch through the first component counts as an opaque call.
+	if origin := fn.Origin(); origin != nil && origin.Pkg != nil && isReflectPkg(origin.Pkg.Pkg.Path()) && origin.Name() == "TypeAssert" &&
+		v != nil && len(c.Args) == 1 && a.get(c.Args[0])&(sRV|sRVDeref) != 0 {
+		if _, ok := fn.Signature.Results().At(0).Type().Underlying().(*types.Interface); ok {
+			a.setTuple(v, []state{sIface, 0})
+		}
+		return
+	}
 	if fn.Pkg != nil && isReflectPkg(fn.Pkg.Pkg.Path()) || fn.Pkg == nil && fn.Signature.Recv() != nil && isReflectRecv(fn.Signature.Recv().Type()) {
 		a.reflectCall(fn, c, v, pos)
 		return
@@ -817,6 +853,21 @@ func (a *fnAnalysis) call(c *ssa.CallCommon, v *ssa.Call, pos token.Pos) {
 			}
 		}
 	}
+	merge := func(k key) {
+		sum := a.e.summary(k)
+		a.absorb(sum, fn.String()+" at "+a.pos(pos))
+		for len(results) < len(sum.results) {
+			results = append(results, 0)
+		}
+		for j, r := range sum.results {
+			results[j] |= r
+		}
+	}
+	if len(a.fields) != 0 && fn.Signature.Recv() != nil && len(c.Args) > 0 && c.Args[0] == a.fn.Params[0] {
+		for _, field := range a.fields {
+			merge(key{fn: fn, field: field + 1, known: known, val: val})
+		}
+	}
 	for i, arg := range c.Args {
 		s := a.get(arg) &^ (sKind | sNotPtr | sIsPtr)
 		if s == 0 {
@@ -826,14 +877,7 @@ func (a *fnAnalysis) call(c *ssa.CallCommon, v *ssa.Call, pos token.Pos) {
 			a.write("-> " + name + " (curated) at " + a.pos(pos))
 			continue
 		}
-		sum := a.e.summary(key{fn: fn, idx: i, st: s, known: known, val: val})
-		a.absorb(sum, fn.String()+" at "+a.pos(pos))
-		for len(results) < len(sum.results) {
-			results = append(results, 0)
-		}
-		for j, r := range sum.results {
-			results[j] |= r
-		}
+		merge(key{fn: fn, idx: i, st: s, known: known, val: val})
 	}
 	if v == nil || len(results) == 0 {
 		return

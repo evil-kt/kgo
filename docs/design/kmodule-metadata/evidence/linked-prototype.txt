@@ -1,0 +1,39 @@
+===== generic =====
+kgo: module reflect.example/lib (imports [], tests false)
+kgo: K2 cache hit
+kgo: models/zz_kgo_More.bir (54060 bytes)
+kgo: models/zz_kgo_People.bir (65411 bytes)
+kgo: unlinked/zz_kgo_Unused.bir (8115 bytes)
+kgo: module reflect.example/generic (imports [reflect.example/lib], tests false)
+kgo: K2 cache hit
+kgo: zz_kgo_Main.bir (5197 bytes)
+GENERIC demo.people.Box
+===== app =====
+kgo: module reflect.example/lib (imports [], tests false)
+kgo: K2 cache hit
+kgo: models/zz_kgo_More.bir (54060 bytes)
+kgo: models/zz_kgo_People.bir (65411 bytes)
+kgo: unlinked/zz_kgo_Unused.bir (8115 bytes)
+kgo: module reflect.example/app (imports [reflect.example/lib], tests false)
+kgo: starting K2
+kgo: zz_kgo_Main.bir (139437 bytes)
+META demo.people.Member kotlin.collections.List<kotlin.String?>
+CALL Mango
+===== goapp =====
+kgo: module reflect.example/lib (imports [], tests false)
+kgo: starting K2
+kgo: models/zz_kgo_More.bir (54060 bytes)
+kgo: models/zz_kgo_People.bir (65411 bytes)
+kgo: unlinked/zz_kgo_Unused.bir (8115 bytes)
+Go module reflect.example/lib, 2 fragments, 53 declarations
+Go CALL hello Ada
+===== cycle =====
+kgo: module reflect.example/cycle (imports [], tests false)
+kgo: starting K2
+kotlin: SCC [reflect.example/cycle/left reflect.example/cycle/right] -> reflect.example/cycle/internal/kgoscccee4db9a97e84
+kgo: left/zz_kgo_api_000.bir (1849 bytes)
+kgo: internal/kgoscccee4db9a97e84/unit000_part000.bir (5043 bytes)
+kgo: right/zz_kgo_api_000.bir (1854 bytes)
+kgo: internal/kgoscccee4db9a97e84/unit001_part000.bir (5055 bytes)
+kgo: zz_kgo_Main.bir (7402 bytes)
+SCC 7 8

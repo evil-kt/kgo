@@ -18,8 +18,12 @@ import (
 // CancellationException is never a failure (Q248). A supervisor scope does not fail or cancel because of a child's failure: the failure of a `launch` is
 // printed as an uncaught exception and the others go on.
 type Scope struct {
-	ctx    context.Context
-	cancel context.CancelCauseFunc
+	current    *unconfinedDispatcher
+	owner      scopeSource
+	standalone bool
+	task       *task
+	ctx        context.Context
+	cancel     context.CancelCauseFunc
 	// parent is the scope that launched this coroutine, nil for the scope of runBlocking, coroutineScope and supervisorScope (they rethrow, in the
 	// goroutine of their caller, which records the failure there).
 	parent *Scope
@@ -36,7 +40,12 @@ type Scope struct {
 }
 
 // Context is the context of the scope's coroutine (the `ctx` that its suspend functions pass on).
-func (s *Scope) Context() context.Context { return s.ctx }
+func (s *Scope) Context() context.Context {
+	if s.owner != nil {
+		return s.owner.CoroutineContext()
+	}
+	return s.ctx
+}
 
 // newScope makes the scope of a coroutine whose context is a child of parent.
 func newScope(parent context.Context, owner *Scope, async, supervisor bool) *Scope {
@@ -49,6 +58,14 @@ var suppressMu sync.Mutex
 
 // fail records t, a failure of the coroutine of s or of one of its children: the first one cancels the scope and, for a launched coroutine, tells the
 // scope that launched it; a later one is suppressed by the first. A CancellationException is not a failure.
+func suppressOnce(first, next Throwable) {
+	suppressMu.Lock()
+	defer suppressMu.Unlock()
+	if !slices.Contains(first.Suppressed(), next) {
+		first.AddSuppressed(next)
+	}
+}
+
 func (s *Scope) fail(t Throwable) {
 	if isCancellation(t) {
 		return
@@ -58,11 +75,7 @@ func (s *Scope) fail(t Throwable) {
 	if first {
 		s.failure = t
 	} else if s.failure != t {
-		suppressMu.Lock()
-		if !slices.Contains(s.failure.Suppressed(), t) {
-			s.failure.AddSuppressed(t)
-		}
-		suppressMu.Unlock()
+		suppressOnce(s.failure, t)
 	}
 	s.mu.Unlock()
 	if !first {
@@ -177,6 +190,11 @@ func RunMain(body func(ctx context.Context)) {
 // CoroutineScope is `coroutineScope { block }` (P-28): block runs in a new scope under ctx; the call returns when every coroutine launched in it
 // has ended, with the block's result, or throws the first failure (the same object, in the calling goroutine).
 func CoroutineScope[T any](ctx context.Context, block func(ctx context.Context, s *Scope) T) T {
+	if f, ok := ctx.(*Frame); ok {
+		nestedScope(f, f.Context, f.dispatcher, false, block, nil)
+		var zero T
+		return zero
+	}
 	return runScope(ctx, false, block)
 }
 
@@ -191,6 +209,11 @@ func CoroutineScopeUnit(ctx context.Context, block func(ctx context.Context, s *
 // SupervisorScope is `supervisorScope { block }` (P-28): like CoroutineScope, but the failure of a child does not cancel the scope or its other
 // children. A failing `launch` is printed as an uncaught exception; a failing `async` is thrown by its `await`. The block's own exception is a failure.
 func SupervisorScope[T any](ctx context.Context, block func(ctx context.Context, s *Scope) T) T {
+	if f, ok := ctx.(*Frame); ok {
+		nestedScope(f, f.Context, f.dispatcher, true, block, nil)
+		var zero T
+		return zero
+	}
 	return runScope(ctx, true, block)
 }
 

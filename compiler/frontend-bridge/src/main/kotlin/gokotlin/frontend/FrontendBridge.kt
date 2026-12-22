@@ -13,6 +13,10 @@ data class FrontendOptions(
      * user files (no Go is generated for them) and their diagnostics are reported with the path of the stub.
      */
     val stubSources: List<Path> = emptyList(),
+    /** Keep K2's signed 32-bit Int constant evaluation on Kotlin/Go. */
+    val kotlinIntConstants: Boolean = false,
+    /** The native target provides its own common reflection implementation. */
+    val goReflection: Boolean = false,
 )
 
 /** Single entry point over the Kotlin compiler frontend (ADR-0001). Thread-confined: call from one thread at a time. */

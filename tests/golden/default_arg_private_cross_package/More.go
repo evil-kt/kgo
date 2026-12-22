@@ -5,7 +5,7 @@ package lib
 import (
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line ../More.kt:5:9

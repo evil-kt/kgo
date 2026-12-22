@@ -13,6 +13,7 @@ import org.jetbrains.kotlin.cli.jvm.compiler.KotlinCoreEnvironment
 import org.jetbrains.kotlin.cli.jvm.compiler.setupIdeaStandaloneExecution
 import org.jetbrains.kotlin.com.intellij.openapi.util.Disposer
 import org.jetbrains.kotlin.config.AnalysisFlags
+import org.jetbrains.kotlin.config.ReturnValueCheckerMode
 import org.jetbrains.kotlin.config.ApiVersion
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.LanguageFeature
@@ -28,6 +29,8 @@ import org.jetbrains.kotlin.diagnostics.impl.BaseDiagnosticsCollector
 import org.jetbrains.kotlin.diagnostics.DiagnosticContext
 import org.jetbrains.kotlin.diagnostics.KtDiagnostic
 import org.jetbrains.kotlin.fir.DependencyListForCliModule
+import org.jetbrains.kotlin.fir.SessionConfiguration
+import org.jetbrains.kotlin.fir.analysis.checkers.expression.FirGenericArrayClassLiteralSupport
 import org.jetbrains.kotlin.fir.analysis.diagnostics.wasm.FirWasmErrorsDefaultMessages
 import org.jetbrains.kotlin.fir.analysis.diagnostics.web.common.FirWebCommonErrors
 import org.jetbrains.kotlin.fir.backend.Fir2IrConfiguration
@@ -65,13 +68,13 @@ private object NoDescriptorBuiltIns : KotlinBuiltIns(LockBasedStorageManager("go
  */
 internal object Pipeline {
     @OptIn(CoreEnvironmentDeprecation::class, CompilerConfiguration.Internals::class, MessageCollectorAccess::class)
-    internal val environmentReady: Boolean by lazy {
+    internal val environment by lazy {
         // LightTree needs the IntelliJ application; it is process-wide, created once and never disposed.
         val configuration = CompilerConfiguration.create(DiagnosticsCollectorImpl(), MessageCollector.NONE)
         configuration.moduleName = "bootstrap"
         KotlinCoreEnvironment.createForProduction(Disposer.newDisposable("gokotlin-frontend"), configuration, EnvironmentConfigFiles.JS_CONFIG_FILES)
-        true
     }
+    internal val environmentReady: Boolean by lazy { environment; true }
 
     /**
      * P-205: the parser alone (`SourceNames`) needs only the IntelliJ application, not the project environment of [environmentReady] (about 130 of 350 ms in a
@@ -87,10 +90,10 @@ internal object Pipeline {
         true
     }
 
-    @OptIn(CompilerConfiguration.Internals::class, MessageCollectorAccess::class)
+    @OptIn(CompilerConfiguration.Internals::class, MessageCollectorAccess::class, SessionConfiguration::class)
     fun run(sources: List<Path>, options: FrontendOptions): FrontendResult {
         val diagnostics = DiagnosticsCollectorImpl()
-        val reporter = ExternalInterfaceChecks(diagnostics) // P-322: what the frontend and fir2ir report into
+        val reporter = ExternalInterfaceChecks(diagnostics,options.goReflection) // P-322: what the frontend and fir2ir report into
         val userSources: List<KtSourceFile> = sources.map { KtIoFileSourceFile(it.toFile()) }
         val stubFiles: List<KtSourceFile> = options.stubSources.map { KtIoFileSourceFile(it.toFile()) }
         val files: List<KtSourceFile> = (if (options.includeStdlib) StdlibSources.files() else emptyList()) + stubFiles + userSources
@@ -106,12 +109,22 @@ internal object Pipeline {
             configuration.languageVersionSettings = LanguageVersionSettingsImpl(
                 LanguageVersion.LATEST_STABLE, ApiVersion.LATEST_STABLE,
                 analysisFlags = mapOf(
+                    // 2.4 requires this explicitly to consume returnsResultOf.
+                    AnalysisFlags.returnValueCheckerMode to ReturnValueCheckerMode.CHECKER,
                     AnalysisFlags.stdlibCompilation to true, // builtins come from the module itself
                     AnalysisFlags.allowKotlinPackage to true, // stdlib sources declare `package kotlin`
                     AnalysisFlags.dontWarnOnErrorSuppression to true, // bodyless stdlib stubs use @file:Suppress (Q24)
                 ),
                 // P-347 (ADR-0055): a `value class` is a full value class (any number of `val` properties), as in the IDE model (ADR-0010 / ADR-0026)
-                specificFeatures = mapOf(LanguageFeature.FullValueClasses to LanguageFeature.State.ENABLED),
+                specificFeatures = buildMap {
+                    put(LanguageFeature.FullValueClasses, LanguageFeature.State.ENABLED)
+                    // The common standard library uses extended contracts for
+                    // boolean guards, ifOrNull and conditional smart casts.
+                    put(LanguageFeature.HoldsInContracts, LanguageFeature.State.ENABLED)
+                    put(LanguageFeature.CollectionLiterals, LanguageFeature.State.ENABLED)
+                    put(LanguageFeature.AllowReturnsResultOfContract, LanguageFeature.State.ENABLED)
+                    put(LanguageFeature.ConditionImpliesReturnsContracts, LanguageFeature.State.ENABLED)
+                },
             )
             configuration.wasmCompilation = true
 
@@ -122,17 +135,25 @@ internal object Pipeline {
                 emptyList(),
                 { false }, { _, _ -> true }, null,
             )
+            // Kotlin/Go keeps the component of generic arrays at runtime.
+            // Enable K2's array literal rule only for this target. Ordinary
+            // parameterized classes and unreified components remain errors.
+            if (options.goReflection) for (source in sessions) {
+                source.session.register(FirGenericArrayClassLiteralSupport::class, FirGenericArrayClassLiteralSupport.Enabled)
+            }
             val outputs = sessions.map { buildResolveAndCheckFirViaLightTree(it.session, it.files, reporter, null) }
             val userPathSet = userSources.mapTo(HashSet()) { it.path }
             firFiles = outputs.flatMap { it.fir }.filter { it.sourceFile?.path in userPathSet }
             // P-240 (GK-062): reported instead of what the frontend makes of the clash, also when it reports nothing (one Go name for two types)
             clashes = runCatching { PrivateClassClash.find(firFiles) }.getOrDefault(emptyList())
             if (clashes.isNotEmpty()) return FrontendResult.Failure(fail(clashes.flatMap { clashDiagnostics(it, options) }).diagnostics.sortedWith(compareBy({ it.file ?: "" }, { it.line }, { it.col })))
-            if (hasErrors(diagnostics)) return fail()
+            if (hasErrors(diagnostics,options)) return fail()
 
             // S0-09a/b: D1 Int constants, before fir2ir builds (and inlines) the constants from the frontend's 32-bit results
-            val constProblems = IntConstRewriter().run(outputs.flatMap { it.fir })
-            if (constProblems.isNotEmpty()) return fail(constProblems.map { constDiagnostic(it, options) })
+            if (!options.kotlinIntConstants) {
+                val constProblems = IntConstRewriter().run(outputs.flatMap { it.fir })
+                if (constProblems.isNotEmpty()) return fail(constProblems.map { constDiagnostic(it, options) })
+            }
             // P-247: the const initializers as written, before fir2ir replaces them by stubs
             val constDrafts = SourceFormsCollector.constDrafts(firFiles)
 
@@ -155,11 +176,11 @@ internal object Pipeline {
                 { emptyList() },
             ) } catch (e: Exception) {
                 platformCheckers() // an override error in the source may be what fir2ir stumbled over
-                if (hasErrors(diagnostics)) return fail()
+                if (hasErrors(diagnostics,options)) return fail()
                 throw e
             }
             platformCheckers()
-            if (hasErrors(diagnostics)) return fail()
+            if (hasErrors(diagnostics,options)) return fail()
 
             val userPaths = userSources.map { it.path }
             val userFiles = userPaths.mapNotNull { p -> ir.irModuleFragment.files.firstOrNull { it.fileEntry.name == p } }
@@ -176,10 +197,12 @@ internal object Pipeline {
     private fun isPlatformNoise(d: KtDiagnostic) = FirWasmErrorsDefaultMessages.MAP.containsKey(d.factory) || d.factory == FirErrors.ABSTRACT_MEMBER_NOT_IMPLEMENTED_BY_ENUM_ENTRY
 
     /** [isPlatformNoise], and the nullable result of a Kotlin member that implements a checked result of a Go interface method (P-315, [NilableResultOverride]). */
-    private fun isDropped(d: KtDiagnostic) = isPlatformNoise(d) || NilableResultOverride.allows(d)
+    private fun isDropped(d: KtDiagnostic,options:FrontendOptions) =
+        isPlatformNoise(d) || NilableResultOverride.allows(d) ||
+            (options.goReflection && d.factory==FirWebCommonErrors.UNSUPPORTED_REFLECTION_API)
 
-    private fun hasErrors(diagnostics: DiagnosticsCollectorImpl) =
-        diagnostics.diagnostics.any { it.severity == KSeverity.ERROR && !isDropped(it) }
+    private fun hasErrors(diagnostics: DiagnosticsCollectorImpl,options:FrontendOptions) =
+        diagnostics.diagnostics.any { it.severity == KSeverity.ERROR && !isDropped(it,options) }
 
     /**
      * The diagnostics without the Wasm noise and without the consequences of a failed destructuring in one of the user's [firFiles] ([DestructuringCascade]), with the
@@ -191,7 +214,7 @@ internal object Pipeline {
         for ((file, all) in diagnostics.diagnosticsByFile) {
             val fir = file?.path?.let { p -> firFiles.firstOrNull { it.sourceFile?.path == p } }
             // P-240 (GK-062): what the frontend makes of a clash of private classes is reported as the clash
-            val kept = all.filterNot(::isDropped).let { k -> if (clashIds.isEmpty() || fir == null) k else PrivateClassClash.consequences(fir, k, clashIds).let { dropped -> k.filterNot { it in dropped } } }
+            val kept = all.filterNot { isDropped(it,options) }.let { k -> if (clashIds.isEmpty() || fir == null) k else PrivateClassClash.consequences(fir, k, clashIds).let { dropped -> k.filterNot { it in dropped } } }
             val list = if (fir == null) kept else DestructuringCascade.consequences(fir, kept).let { dropped -> kept.filterNot { it in dropped } }
             // the import messages and hints (P-199) concern the user's files and the binding stubs, not the stdlib
             val rewritten = if (file?.path?.startsWith(StdlibSources.PREFIX) == true) list.map { it to null } else ImportDiagnostics.rewrite(fir, list)
@@ -253,13 +276,21 @@ internal object Pipeline {
  * of the dialect is a Go interface (a binding stub), which Go's type assertion tests (S3-08). They are dropped when reported, not afterwards: an error in the
  * collector makes fir2ir leave the calls of inherited members with unbound fake-override symbols (it skips their resolution), so a later drop would not do.
  */
-private class ExternalInterfaceChecks(private val inner: DiagnosticsCollectorImpl) : BaseDiagnosticsCollector() {
+private class ExternalInterfaceChecks(
+    private val inner: DiagnosticsCollectorImpl,
+    private val nativeReflection: Boolean,
+) : BaseDiagnosticsCollector() {
     override val diagnostics: List<KtDiagnostic> get() = inner.diagnostics
     override val diagnosticsByFile: Map<KtSourceFile?, List<KtDiagnostic>> get() = inner.diagnosticsByFile
     override val hasErrors: Boolean get() = inner.hasErrors
     override val hasWarningsForWError: Boolean get() = inner.hasWarningsForWError
     override fun report(diagnostic: KtDiagnostic?, context: DiagnosticContext) {
         if (diagnostic != null && (diagnostic.factory == FirWebCommonErrors.CANNOT_CHECK_FOR_EXTERNAL_INTERFACE || diagnostic.factory == FirWebCommonErrors.UNCHECKED_CAST_TO_EXTERNAL_INTERFACE)) return
+        // Kotlin/Go supplies common reflection tokens and class metadata.
+        // Filter this Web-only error before the collector records it.
+        // fir2ir otherwise treats the entire module as invalid, including
+        // unrelated files whose companion constants then remain unexpanded.
+        if (nativeReflection && diagnostic?.factory == FirWebCommonErrors.UNSUPPORTED_REFLECTION_API) return
         inner.report(diagnostic, context)
     }
 }

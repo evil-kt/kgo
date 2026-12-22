@@ -9,7 +9,7 @@ import (
 	"io"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line json_dsl.kt:6:1

@@ -1,0 +1,38 @@
+fun same(a:Any?,b:Any?) = a === b
+fun equal(a:Any?,b:Any?) = a == b
+fun main(){
+    val a=intArrayOf(1,2)
+    val b=intArrayOf(1,2)
+    val alias=a
+    val copy=a.copyOf()
+    println(a===b)
+    println(a==b)
+    println(a===alias)
+    println(a==alias)
+    println(a===copy)
+    println(a.contentEquals(b))
+    println(same(a,b))
+    println(equal(a,b))
+    println(equal(a,alias))
+    val empty=emptyArray<String>()
+    println(empty===emptyArray<String>())
+    println(empty===empty.copyOf())
+    println(empty===empty.copyOfRange(0,0))
+    val zero=IntArray(0)
+    println(zero===IntArray(0))
+    println(zero===intArrayOf())
+    println(zero===zero.copyOf())
+    println(zero==intArrayOf())
+    println(intArrayOf()===intArrayOf())
+    println(arrayOf(1,2)==arrayOf(1,2))
+    println(arrayOf(a).contentEquals(arrayOf(b)))
+    println(arrayOf(a).contentDeepEquals(arrayOf(b)))
+    println(listOf(a)==listOf(b))
+    println(listOf(a)==listOf(a))
+    val keys=mutableMapOf(a to "a",b to "b")
+    println(keys.size)
+    println(keys[a])
+    a[0]=9
+    println(keys[a])
+    println(keys[b])
+}

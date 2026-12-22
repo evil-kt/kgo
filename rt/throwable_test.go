@@ -281,20 +281,25 @@ func TestTraceFrames(t *testing.T) {
 	tests := []struct {
 		name string
 		fs   []frame
-		fold bool
 		want []string
 	}{
-		{"throw keeps every frame", []frame{f("main.main.func1", 4), f("main.main", 3)}, false, []string{"main.main:4", "main.main:3"}},
-		{"closure folds into its function", []frame{f("main.Pick", 1), f("main.main.func1", 4), f("main.main", 3)}, true, []string{"main.Pick:1", "main.main:4"}},
-		{"nested closures fold", []frame{f("main.F.func1.2", 7), f("main.F.func1", 6), f("main.F", 5), f("main.G", 9)}, true, []string{"main.F:7", "main.G:9"}},
-		{"plain recursion is kept", []frame{f("main.R", 2), f("main.R", 2), f("main.main", 8)}, true, []string{"main.R:2", "main.R:2", "main.main:8"}},
-		{"other function between is kept", []frame{f("main.A.func1", 1), f("main.B", 2), f("main.A", 3)}, true, []string{"main.A:1", "main.B:2", "main.A:3"}},
-		{"runtime frames are dropped", []frame{{"runtime.panicIndex", "panic.go", 1}, f("main.Pick", 1)}, true, []string{"main.Pick:1"}},
+		{"explicit throw keeps the call site", []frame{f("main.main.func1", 4), f("main.main", 3)}, []string{"main.main:4"}},
+		{"recursive try", []frame{f("main.F.func1", 8), f("main.F", 7), f("main.F.func1", 8), f("main.F", 7)}, []string{"main.F:8", "main.F:8"}},
+		{"recursive closure", []frame{f("main.F.func1", 9), f("main.F.func1", 6), f("main.F", 3)}, []string{"main.F:9", "main.F:6"}},
+		{"siblings", []frame{f("main.F.func1", 9), f("main.F.func2", 5), f("main.F", 3)}, []string{"main.F:9", "main.F:5"}},
+		{"different file", []frame{f("main.F.func1", 6), {"main.F", "y.kt", 1}}, []string{"main.F:6", "main.F:1"}},
+		{"ignored frame between", []frame{f("main.F.func1", 6), {"runtime.goexit", "asm.s", 1}, f("main.F", 2)}, []string{"main.F:6", "main.F:2"}},
+		{"native Go stack", []frame{{"main.F.func1", "real.go", 6}, {"main.F", "real.go", 1}}, []string{"main.F:6", "main.F:1"}},
+		{"closure folds into its function", []frame{f("main.Pick", 1), f("main.main.func1", 4), f("main.main", 3)}, []string{"main.Pick:1", "main.main:4"}},
+		{"nested closures fold", []frame{f("main.F.func1.2", 7), f("main.F.func1", 6), f("main.F", 5), f("main.G", 9)}, []string{"main.F:7", "main.G:9"}},
+		{"plain recursion is kept", []frame{f("main.R", 2), f("main.R", 2), f("main.main", 8)}, []string{"main.R:2", "main.R:2", "main.main:8"}},
+		{"other function between is kept", []frame{f("main.A.func1", 1), f("main.B", 2), f("main.A", 3)}, []string{"main.A:1", "main.B:2", "main.A:3"}},
+		{"runtime frames are dropped", []frame{{"runtime.panicIndex", "panic.go", 1}, f("main.Pick", 1)}, []string{"main.Pick:1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
-			for _, tf := range traceFrames(tt.fs, tt.fold) {
+			for _, tf := range traceFrames(tt.fs) {
 				got = append(got, fmt.Sprintf("%s:%d", tf.name, tf.line))
 			}
 			if !reflect.DeepEqual(got, tt.want) {

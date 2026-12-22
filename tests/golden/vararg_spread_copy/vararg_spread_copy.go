@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line vararg_spread_copy.kt:2:1

@@ -2,10 +2,10 @@ package rt
 
 import (
 	"fmt"
+	"github.com/evil-kt/kgo/rt/internal/text16"
 	"math"
 	"reflect"
 	"slices"
-	"unicode/utf16"
 )
 
 // Comparer is a class of the program that implements Kotlin's Comparable<T>: the generated method CompareTo (S3-11).
@@ -22,7 +22,7 @@ func Compare[T any](a, b T) int {
 	case int:
 		return cmpOrdered(x, any(b).(int))
 	case string:
-		return cmpOrdered(x, any(b).(string))
+		return CompareStrings(x, any(b).(string))
 	case int64:
 		return cmpOrdered(x, any(b).(int64))
 	case float64:
@@ -41,7 +41,7 @@ func Compare[T any](a, b T) int {
 	case reflect.Float32, reflect.Float64:
 		return cmpFloat(va.Float(), vb.Float())
 	case reflect.String:
-		return cmpOrdered(va.String(), vb.String())
+		return CompareStrings(va.String(), vb.String())
 	case reflect.Bool:
 		return cmpOrdered(boolInt(va.Bool()), boolInt(vb.Bool()))
 	}
@@ -126,29 +126,26 @@ func Sorted[T any](xs []T) []T {
 // CompareStrings is `a.compareTo(b)` of two Strings as Kotlin/JVM computes it: the difference of the first two differing UTF-16 code units, else the
 // difference of the lengths in UTF-16 code units. (Go's `<` on strings orders by UTF-8 bytes, which agrees except between a supplementary character
 // and U+E000..U+FFFF.)
-func CompareStrings(a, b string) int {
-	if a == b {
-		return 0
-	}
-	ua, ub := utf16.Encode([]rune(a)), utf16.Encode([]rune(b))
-	n := min(len(ua), len(ub))
-	for i := 0; i < n; i++ {
-		if ua[i] != ub[i] {
-			return int(ua[i]) - int(ub[i])
-		}
-	}
-	return len(ua) - len(ub)
-}
+func CompareStrings(a, b string) int { return text16.Compare(a, b) }
 
 // CompareValues is Kotlin's `compareValues(a, b)` of two values of any Comparable type (P-129): null is the least, else the order of Compare.
 func CompareValues(a, b any) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
+	if isNilValue(a) {
+		if isNilValue(b) {
+			return 0
+		}
 		return -1
-	case b == nil:
+	}
+	if isNilValue(b) {
 		return 1
+	}
+	a, b = unbox(a), unbox(b)
+	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
+	if va.Kind() == reflect.Pointer || va.Kind() == reflect.Struct {
+		method := va.MethodByName("CompareTo")
+		if method.IsValid() && method.Type().NumIn() == 1 && method.Type().NumOut() == 1 && method.Type().Out(0).Kind() == reflect.Int && vb.Type().AssignableTo(method.Type().In(0)) {
+			return int(method.Call([]reflect.Value{vb})[0].Int())
+		}
 	}
 	return Compare(a, b)
 }

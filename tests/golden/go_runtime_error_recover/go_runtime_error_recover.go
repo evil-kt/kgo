@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_runtime_error_recover.kt:6:1

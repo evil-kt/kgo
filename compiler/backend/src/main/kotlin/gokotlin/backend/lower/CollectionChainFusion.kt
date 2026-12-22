@@ -225,8 +225,8 @@ private fun gated(op: Op, ctx: GoktContext): Boolean {
     val elem = elementOf(op.receiver.type, op.recv, ctx) ?: return false
     fun mapKey(): IrType? = (op.call.type as? IrSimpleType)?.arguments?.firstOrNull()?.typeOrNull
     return when (op.kind) {
-        // `take(0)` (or a negative constant) takes nothing: left to the stdlib, the loop would have nothing to do
-        FusionKind.TAKE -> FusionGate.expression(op.args[0]!!) && (op.args[0] as? IrConst)?.let { (it.value as? Int ?: 0) > 0 } != false
+        // Only fuse a statically positive count. The ordinary implementation validates dynamic counts and throws for negative values.
+        FusionKind.TAKE -> ((op.args[0] as? IrConst)?.value as? Int ?: 0) > 0
         FusionKind.FOLD -> FusionGate.expression(op.args[0]!!)
         FusionKind.JOIN -> op.args.take(3).all { it == null || FusionGate.expression(it) } && (op.lambda != null || FusionGate.plainText(elem))
         FusionKind.TO_SET, FusionKind.ASSOCIATE_WITH -> FusionGate.equalsSafe(elem)
@@ -529,9 +529,9 @@ private class Fusion(
         return c
     }
 
-    private fun const(v: Int, at: IrElement) = IrConstImpl(at.startOffset, at.endOffset, b.intType, IrConstKind.Int, v)
+    private fun const(v: Int, at: IrElement) = makeConst(at.startOffset, at.endOffset, b.intType, IrConstKind.Int, v)
     private fun bool(v: Boolean, at: IrElement) = kit.bool(v, at)
-    private fun nullConst(t: IrType, at: IrElement) = IrConstImpl(at.startOffset, at.endOffset, t, IrConstKind.Null, null)
+    private fun nullConst(t: IrType, at: IrElement) = makeConst(at.startOffset, at.endOffset, t, IrConstKind.Null, null)
 
     private fun not(e: IrExpression, at: IrElement, origin: IrStatementOrigin = IrStatementOrigin.EXCL): IrExpression =
         call(b.booleanNotSymbol, b.booleanType, at, emptyList(), e, origin = origin)
@@ -586,12 +586,12 @@ private class Fusion(
     private fun increment(v: IrVariable, at: IrElement) = set(v, plus(get(v, at), const(1, at), at), at, IrStatementOrigin.POSTFIX_INCR)
 
     private fun zero(t: IrType, at: IrElement): IrExpression = when (t.classOrNull?.owner?.kotlinFqName?.asString()) {
-        "kotlin.Long" -> IrConstImpl(at.startOffset, at.endOffset, t, IrConstKind.Long, 0L)
-        "kotlin.Double" -> IrConstImpl(at.startOffset, at.endOffset, t, IrConstKind.Double, 0.0)
-        else -> IrConstImpl(at.startOffset, at.endOffset, t, IrConstKind.Int, 0)
+        "kotlin.Long" -> makeConst(at.startOffset, at.endOffset, t, IrConstKind.Long, 0L)
+        "kotlin.Double" -> makeConst(at.startOffset, at.endOffset, t, IrConstKind.Double, 0.0)
+        else -> makeConst(at.startOffset, at.endOffset, t, IrConstKind.Int, 0)
     }
 
-    private fun stringConst(s: String, at: IrElement) = IrConstImpl(at.startOffset, at.endOffset, b.stringType, IrConstKind.String, s)
+    private fun stringConst(s: String, at: IrElement) = makeConst(at.startOffset, at.endOffset, b.stringType, IrConstKind.String, s)
 
     // ------------------------------------------------------------ values and lambdas
 
@@ -888,7 +888,7 @@ private class Fusion(
     private fun defaultArg(op: Op, index: Int): IrExpression {
         val f = op.call.symbol.owner
         val p = f.parameters.filter { it.kind == IrParameterKind.Regular }[index]
-        return (p.defaultValue?.expression as? IrConst)?.let { IrConstImpl(op.call.startOffset, op.call.endOffset, it.type, it.kind, it.value) } ?: stringConst("", op.call)
+        return (p.defaultValue?.expression as? IrConst)?.let { makeConst(op.call.startOffset, op.call.endOffset, it.type, it.kind, it.value) } ?: stringConst("", op.call)
     }
 
     private fun epilogue(acc: Acc): IrExpression? {

@@ -420,6 +420,18 @@ class GoNilReads(files: List<IrFile>) {
         /** True for a map type ([nilShaped]): `rt.OrEmptyMap`, else `rt.OrEmpty`. */
         fun isMap(t: IrType): Boolean = t.classFqName?.asString() in MAPS
 
+        // Select by Kotlin shape, not merely Go nilability. A KArray is a
+        // pointer to an object, so constructing an empty slice is invalid.
+        fun emptyHelper(t: IrType): String = when {
+            TypeMapper.isReferenceArray(t) -> "OrEmptyArray"
+            TypeMapper.isObjectList(t) -> "OrEmptyList"
+            TypeMapper.isAbstractCollection(t) -> "OrEmptyCollection"
+            TypeMapper.usesReferenceCollections() && TypeMapper.isSet(t) -> "OrEmptySet"
+            TypeMapper.usesReferenceCollections() && TypeMapper.isMap(t) -> "OrEmptyTable"
+            isMap(t) -> "OrEmptyMap"
+            else -> "OrEmpty"
+        }
+
         /** The template of a stdlib copy into a new slice: `append([]$T0{}, $0...)`, `&append($R{}, $0...)`. */
         private val FRESH_COPY = Regex("""&?append\((\[]\$\w+|\$\w+)\{}, \$0\.\.\.\)""")
 

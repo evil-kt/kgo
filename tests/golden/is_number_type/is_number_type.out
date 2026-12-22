@@ -45,6 +45,6 @@ true true 3 1.5 true
 true true 4 null false
 9
 truefalsefalse
-ClassCastException string cannot be cast to kotlin.Number
+ClassCastException kotlin.String cannot be cast to kotlin.Number
 NullPointerException null cannot be cast to non-null type kotlin.Number
-ClassCastException int32 cannot be cast to kotlin.Number
+ClassCastException kotlin.Char cannot be cast to kotlin.Number

@@ -7,7 +7,7 @@ import (
 	"goldencase/base"
 	"goldencase/html"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line App.kt:7:1

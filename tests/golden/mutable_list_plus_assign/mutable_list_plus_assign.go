@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line mutable_list_plus_assign.kt:1:1

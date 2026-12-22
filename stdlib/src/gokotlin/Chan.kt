@@ -43,15 +43,15 @@ public fun <T> SendChan<T>.send(value: T): Unit
 public fun <T> RecvChan<T>.receive(): T
 
 /** `ch.receiveOk()` is `v, ok := <-ch` as a pair: `ok` is false when the channel is closed and drained. Destructure it: `val (v, ok) = ch.receiveOk()`. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.RecvOk(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.RecvOk(\$0)")
 public fun <T> RecvChan<T>.receiveOk(): Pair<T, Boolean>
 
 /** `ch.receive()` of a channel of a struct by value (`<-time.After(d)`): `rt.Ptr(<-ch)`. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Ptr(<-\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.Ptr(<-\$0)")
 public fun <T> RecvValChan<T>.receive(): T
 
 /** `ch.receiveOk()` of a channel of a struct by value. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.RecvOkPtr(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.RecvOkPtr(\$0)")
 public fun <T> RecvValChan<T>.receiveOk(): Pair<T, Boolean>
 
 /** `ch.close()` is `close(ch)`: a receiver sees the rest of the buffer, then zero values; sending to it, or closing it again, panics. */

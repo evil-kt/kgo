@@ -1,3 +1,0 @@
-fun twice(n: Int): Int {
-    return n * 2
-}

@@ -115,10 +115,11 @@ interface IntrinsicHoles {
     /** The Go expressions of argument [n]; a `vararg` parameter yields one per element (a `Pair` element of a map literal yields one `k: v`). */
     fun args(n: Int): List<GoExpr>
 
-    /**
-     * P-308: the `vararg` argument [n] as one Go slice when it has a spread (`*xs`), else null. Only the last argument of a builtin `append(...)` takes it (`append(x, xs...)`):
-     * `append` copies the elements and keeps no hold of the slice, so a single spread is the array as it is, no copy of its own.
-     */
+    // The last placeholder of a projected variadic Go call may use
+    // a spread even when the function has no fixed parameters.
+    val variadicCalls: Boolean get() = false
+
+    /** A spread vararg at the end of a call, combined into a single slice. */
     fun spread(n: Int): GoExpr? = null
 
     /** `$R`: the Go type of the call's result. */
@@ -299,7 +300,7 @@ private class TemplateParser(
                 "(" -> {
                     next()
                     val append = (e as? Ident)?.name == "append"
-                    val args = items(")", spreadable = append)
+                    val args = items(")", spreadable = append || holes.variadicCalls)
                     val ellipsis = isOp(peek(), "...") || spreadTail
                     if (isOp(peek(), "...")) next()
                     spreadTail = false
@@ -329,7 +330,7 @@ private class TemplateParser(
     private var spreadTail = false
 
     /**
-     * Comma separated items up to [close] (not consumed); a vararg placeholder or `$*` contributes several. [spreadable]: the items of a builtin `append(...)`, whose last
+     * Comma separated items up to [close] (not consumed); a vararg placeholder or `$*` contributes several. [spreadable]: a variadic Go call or builtin `append(...)`, whose last
      * placeholder may be a vararg with a spread ([spreadTail]).
      */
     private fun items(close: String, spreadable: Boolean = false): List<GoExpr> {
@@ -344,7 +345,7 @@ private class TemplateParser(
                     val v = expr(1)
                     out += holes.args(t.n).map { KeyValue(it, v, pos) }
                 }
-                t is Tok.Hole && spreadable && isOp(after, close) && out.isNotEmpty() && holes.spread(t.n) != null -> { next(); out += holes.spread(t.n)!!; spreadTail = true }
+                t is Tok.Hole && spreadable && isOp(after, close) && (out.isNotEmpty() || holes.variadicCalls) && holes.spread(t.n) != null -> { next(); out += holes.spread(t.n)!!; spreadTail = true }
                 t is Tok.Hole && last -> { next(); out += holes.args(t.n) }
                 t is Tok.HoleAll && last -> { next(); for (n in 0 until holes.argCount) out += holes.args(n) }
                 else -> {
@@ -423,7 +424,12 @@ private class TemplateParser(
                 val args = items(")")
                 expect(")")
                 // `rt.Name[$T0](x)` of one argument is printed like a conversion; none or several arguments (a vararg `rt.HashSetOf[$T0]($0)`) are a call
-                if (args.size == 1) Conversion(type, args[0], pos) else Call(TypeExpr(type, pos), args, pos = pos)
+                // A qualified generic operation may invoke a constructor or a
+                // checked allocator. Represent it as a call so an unused result
+                // never turns a possible exception into a pure conversion.
+                if (args.size==1 && !(type is GoType.Named && type.pkg!=null && type.targs.isNotEmpty()))
+                    Conversion(type,args[0],pos)
+                else Call(TypeExpr(type,pos),args,pos=pos)
             }
             else -> TypeExpr(type, pos)
         }

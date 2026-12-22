@@ -136,7 +136,7 @@ object EmptyVarargs {
     /** A type that cannot hold an array: a primitive, `String`, `Unit`, `IntRange` (also nullable). */
     private fun scalar(t: IrType): Boolean = t.classFqName?.asString() in SCALARS
 
-    internal val RANGE_LOOPS = setOf(GoktOrigins.RANGE_VALUE, GoktOrigins.RANGE_KEY, GoktOrigins.RANGE_PAIR)
+    internal val RANGE_LOOPS = setOf(GoktOrigins.RANGE_VALUE, GoktOrigins.RANGE_ENTRY, GoktOrigins.RANGE_KEY, GoktOrigins.RANGE_PAIR)
 
     private val READ_ONLY_LISTS = setOf("kotlin.collections.List", "kotlin.collections.Collection", "kotlin.collections.Iterable")
 

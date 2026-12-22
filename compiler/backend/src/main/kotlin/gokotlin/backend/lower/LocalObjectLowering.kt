@@ -29,6 +29,7 @@ class LocalObjectLowering : GoktLowering {
     override fun lower(module: IrModuleFragment, ctx: GoktContext) {
         for (file in module.files) {
             val lifted = ArrayList<IrClass>()
+            val generics = ObjectTypeParameters()
             val counters = HashMap<String, Int>() // lookups only, never iterated
             val enclosing = ArrayList<String>() // the named declarations around the block, innermost last
             file.transformChildren(object : IrElementTransformerVoid() {
@@ -42,7 +43,7 @@ class LocalObjectLowering : GoktLowering {
                     c.name = Name.identifier(base + "Obj" + counters.merge(base, 1, Int::plus))
                     c.origin = GoktOrigins.ANONYMOUS_OBJECT
                     lifted += c
-                    return call
+                    return if (ctx.typedReferences) generics.bind(c, call) else call
                 }
 
                 override fun visitSimpleFunction(declaration: IrSimpleFunction): IrStatement = named(declaration.name.asString()) { super.visitSimpleFunction(declaration) }
@@ -56,6 +57,7 @@ class LocalObjectLowering : GoktLowering {
                     try { return body() } finally { if (real) enclosing.removeAt(enclosing.lastIndex) }
                 }
             }, null)
+            generics.updateUses(file)
             for (c in lifted) {
                 c.parent = file
                 file.declarations += c

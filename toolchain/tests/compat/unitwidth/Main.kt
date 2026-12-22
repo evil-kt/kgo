@@ -1,0 +1,28 @@
+fun one(value:Int) {
+    var c=value.toChar()
+    println(c.code)
+    println((c+1).code)
+    println((c-1).code)
+    println((c+0x1_0000).code)
+    println((c-0x1_0000).code)
+    println((c+Int.MAX_VALUE).code)
+    println((c-Int.MIN_VALUE).code)
+    println(c-'A')
+    println((c++).code)
+    println(c.code)
+    println((--c).code)
+}
+fun main(){
+    for(i in listOf(-1,0,1,0xd800,0xdfff,0xffff,0x10000,0x1f600,Int.MIN_VALUE,Int.MAX_VALUE))one(i)
+    println(65536.toChar().code)
+    println((-1).toChar().code)
+    println('\uffff'.inc().code)
+    println('\u0000'.dec().code)
+    println('\ud800'.code)
+    println('\udfff'.code)
+    println("\ud800😀\udfff".map { it.code })
+    val pair=StringBuilder()
+    pair.append('\ud83d').append('\ude03')
+    println(pair.length)
+    println(pair.toString()=="😃")
+}

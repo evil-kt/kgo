@@ -1,0 +1,42 @@
+{
+  "cast_inline": {
+    "status": "fixed",
+    "decision": "转换失败时使用 Kotlin 分类器名，保留空值检查。无需模拟 JVM 类加载器。"
+  },
+  "exception_subclass_trace": {
+    "status": "fixed",
+    "decision": "还原 Kotlin 包名和函数名，移除异常构造器及 try 产生的重复帧。"
+  },
+  "panic_trace_order": {
+    "status": "fixed",
+    "decision": "统一主动抛出和 panic 转换后的栈帧处理。保留越界子类型及除零的平台差异。"
+  },
+  "exception_super_expression": {
+    "status": "no-action",
+    "decision": "用原因构造异常时保留 Kotlin 简名，不添加 java.lang 前缀。"
+  },
+  "exceptions_basic": {
+    "status": "no-action",
+    "decision": "保留普通异常的简名、消息和原因。"
+  },
+  "exceptions_more": {
+    "status": "no-action",
+    "decision": "嵌套原因使用相同的简名规则，保留自定义消息。"
+  },
+  "try_catch": {
+    "status": "no-action",
+    "decision": "保留 Throwable 简名，要求异常分派及 finally 顺序一致。"
+  },
+  "collection_aliases": {
+    "status": "no-action",
+    "decision": "只允许这个 HashMap 的两个条目互换顺序。"
+  },
+  "toplevel_props": {
+    "status": "no-action",
+    "decision": "顶层属性保留 Go 的依赖初始化规则。直接读取未初始化属性仍由 K2 拒绝。"
+  },
+  "when_exhaustive_smartcast": {
+    "status": "no-action",
+    "decision": "未检查转换引入非法 null 时保留 NoWhenBranchMatchedException。"
+  }
+}

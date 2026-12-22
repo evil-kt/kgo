@@ -80,12 +80,14 @@ object GoktOrigins {
      */
     val RANGE_VALUE = IrStatementOriginImpl("GOKT_RANGE_VALUE")
     val RANGE_KEY = IrStatementOriginImpl("GOKT_RANGE_KEY")
+    val RANGE_ENTRY = IrStatementOriginImpl("GOKT_RANGE_ENTRY")
     val RANGE_PAIR = IrStatementOriginImpl("GOKT_RANGE_PAIR")
 
     /**
      * The class of an anonymous object `object : Iface { ... }` (S3-17), set by `LocalObjectLowering`, which moves the class to the file's
      * declarations (named after the declaration it is in, `makeObj1`) and leaves its constructor call where the object was.
      */
+    val OUTER_RECEIVER = IrDeclarationOriginImpl("GOKT_OUTER_RECEIVER")
     val ANONYMOUS_OBJECT = IrDeclarationOriginImpl("GOKT_ANONYMOUS_OBJECT")
 
     /**

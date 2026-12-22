@@ -41,6 +41,10 @@ class GoStub(
     val pkgName: String = "",
     /** P-160 (ADR-0048): the value results (0-based) that the stub declares non-null although Go may return `nil` there: the call checks them (`rt.NonNil`). */
     val nonNull: List<Int> = emptyList(),
+    val shape: String = "",
+    val comparable: Boolean = false,
+    val methodCount: Int = 0,
+    val callback: String = "",
 ) {
     /** A defined Go type that a stub names (`@GoNamedType`): import path, name, package clause name (empty when the path suggests it). */
     class NamedType(val pkg: String, val name: String, val pkgName: String)
@@ -74,6 +78,8 @@ class GoStub(
             return GoStub(
                 str("name"), str("pkg"), str("recv"), arg("error") == true, arg("asResult") == true, (arg("results") as? Int) ?: 0, str("via"), list("params"), list("returns"), list("typeParams"), str("pkgName"),
                 list("nonNull").mapNotNull { it.trim().toIntOrNull() },
+                str("shape"), arg("comparable") == true,
+                arg("methodCount") as? Int ?: 0, str("callback"),
             )
         }
 
@@ -97,7 +103,7 @@ class GoStub(
         fun isStruct(c: IrClass): Boolean = c.constructors.any { of(it)?.recv == "zero" }
 
         /** True for a stub interface. */
-        fun isInterface(c: IrClass): Boolean = c.kind == ClassKind.INTERFACE
+        fun isInterface(c: IrClass): Boolean = c.kind == ClassKind.INTERFACE && !isFuncType(c)
 
         /** True for the class of a named Go type that is not a struct: its Kotlin value is the Go value itself. */
         fun isValue(c: IrClass): Boolean = of(c)?.recv == "value"

@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"testing/fstest"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_defined_map_type.kt:11:1

@@ -1,9 +1,13 @@
 package gokotlin.backend
 
+import org.jetbrains.kotlin.ir.util.fileOrNull
+
 import gokotlin.backend.codegen.MapKeys
 import gokotlin.backend.codegen.QualifiedName
 import gokotlin.backend.codegen.FuncTypes
 import gokotlin.backend.codegen.GoStub
+import gokotlin.backend.codegen.GoInterfaceTypes
+import gokotlin.backend.codegen.GoSliceSlots
 import gokotlin.goast.ChanDir
 import gokotlin.goast.GoType
 import gokotlin.goast.Param
@@ -29,6 +33,7 @@ import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
 import org.jetbrains.kotlin.types.Variance
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.IrTypeArgument
 import org.jetbrains.kotlin.ir.types.IrTypeProjection
 import org.jetbrains.kotlin.ir.types.classFqName
 import org.jetbrains.kotlin.ir.types.classOrNull
@@ -45,6 +50,9 @@ object TypeMapper {
         "kotlin.Long" to "int64",
         "kotlin.Short" to "int16",
         "kotlin.Byte" to "int8",
+        "kotlin.go.GoInt32" to "int32",
+        "kotlin.go.GoUInt32" to "uint32",
+        "kotlin.go.GoUintptr" to "uintptr",
         "kotlin.Double" to "float64",
         "kotlin.Float" to "float32",
         "kotlin.Char" to "rune",
@@ -71,7 +79,11 @@ object TypeMapper {
     fun isNoResult(type: IrType): Boolean = isUnit(type) || isNothing(type)
 
     /** Null when [type] has no Go mapping yet; the caller reports "unsupported: type ...". */
-    fun map(type: IrType): GoType? = goEmptyInterface(type) ?: fqName(type)?.let(::mapFq) ?: FuncTypes.map(type, ::map) ?: arrayType(type) ?: nullableArrayType(type) ?: collectionType(type) ?: nullableCollectionType(type) ?: nullablePointerType(type) ?: exceptionType(type) ?: lazyType(type) ?: deferredType(type) ?: jobType(type) ?: pointerType(type) ?: chanType(type) ?: channelHelperType(type) ?: flowType(type) ?: iteratorType(type) ?: iterableType(type) ?: sequenceType(type) ?: closeableType(type) ?: comparatorType(type) ?: tupleType(type) ?: resultType(type) ?: entryType(type) ?: indexedValueType(type) ?: rtEnumType(type) ?: classType(type) ?: goClassType(type) ?: boxedType(type) ?: anyType(type) ?: typeParameterType(type)
+    fun map(type: IrType): GoType? =
+        // Nothing as a function parameter has the same uninhabited slot
+        // as a projected Deferred<Nothing>. Result positions use isNoResult.
+        if (isAnnotation(type)) GoType.Pointer(GoType.Named("rt", "AnnotationValue"))
+        else if (ordered.get() == true && isNothing(type)) GoType.Struct() else goEmptyInterface(type) ?: fqName(type)?.let(::mapFq) ?: FuncTypes.map(type, ::map) ?: arrayType(type) ?: nullableArrayType(type) ?: collectionType(type) ?: nullableCollectionType(type) ?: nullablePointerType(type) ?: exceptionType(type) ?: lazyType(type) ?: deferredType(type) ?: jobType(type) ?: pointerType(type) ?: nativeSlice(type) ?: nativeMap(type) ?: chanType(type) ?: channelHelperType(type) ?: flowType(type) ?: iteratorType(type) ?: iterableType(type) ?: sequenceType(type) ?: closeableType(type) ?: comparatorType(type) ?: tupleType(type) ?: resultType(type) ?: entryType(type) ?: indexedValueType(type) ?: rtEnumType(type) ?: runtimeType(type) ?: classType(type) ?: goClassType(type) ?: boxedType(type) ?: anyType(type) ?: typeParameterType(type)
 
     /**
      * P-105 (Q447): a named empty interface of a stub (`type Event any`) is `Any?` in Kotlin and keeps its Go type where the type annotation `@GoNamedType` survives: a func type
@@ -239,11 +251,11 @@ object TypeMapper {
      */
     fun argumentProblem(tp: IrTypeParameter, arg: IrType): String? {
         val owner = tp.parent as? IrTypeParametersContainer ?: return null
-        if (owner.typeParameters.indexOf(tp) in keyUses(owner) && isHashKey(arg)) {
+        if (ordered.get() != true && owner.typeParameters.indexOf(tp) in keyUses(owner) && isHashKey(arg)) {
             val name = (owner as? IrClass)?.name ?: (owner as? IrFunction)?.name
             return "type argument ${describe(arg)} for ${tp.name} of $name, which uses it as a map key or set element: a key that is compared by hashCode / equals is stored in an rt.HashMap / rt.HashSet, a Go map for a plain ${tp.name}, so one Go type could not serve both (P-25, ADR-0043); write the declaration for the concrete key type"
         }
-        if (owner.typeParameters.indexOf(tp) in keyUses(owner) && (MapKeys.dataKey(arg) != null || MapKeys.tupleKey(arg) != null)) {
+        if (ordered.get() != true && owner.typeParameters.indexOf(tp) in keyUses(owner) && (MapKeys.dataKey(arg) != null || MapKeys.tupleKey(arg) != null)) {
             val name = (owner as? IrClass)?.name ?: (owner as? IrFunction)?.name
             return "type argument ${describe(arg)} for ${tp.name} of $name, which uses it as a map key or set element: a data class or Pair key is a key struct in a Set / Map but `*Point` as a plain ${tp.name}, so one Go type could not serve both (P-129, ADR-0024); use an Int, String, Char, Boolean, enum or value class, or write the declaration for the concrete key type"
         }
@@ -268,7 +280,8 @@ object TypeMapper {
      * `Any` is `any`. So is `Comparable<*>`: the supertype Kotlin infers for a mixed `mapOf("a" to "x", "n" to 1)` / `listOf("a", 1)` (an intersection
      * `Comparable<*> & Serializable`, of which the stdlib has the first); the elements are boxed values, tested and cast back like an `Any`'s (P-14).
      */
-    private fun anyType(type: IrType): GoType? = if (isAny(type) || isComparable(type) || isNumber(type)) GoType.Named(null, "any") else null
+    private fun isEnumBase(type: IrType) = ordered.get() == true && type.classFqName?.asString() == "kotlin.Enum"
+    private fun anyType(type: IrType): GoType? = if (isEnumBase(type) || isAny(type) || isComparable(type) || isNumber(type)) GoType.Named(null, "any") else null
 
     /**
      * P-352: true for `kotlin.Number`, nullable or not. A `Number` is Go's `any` ([anyType]) holding the value of one of [NUMBER_CLASSES] (`int8`, `int16`, `int`,
@@ -287,7 +300,10 @@ object TypeMapper {
     private fun isComparable(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() == "kotlin.Comparable"
 
     /** True for `kotlin.Any`, nullable or not. */
-    fun isAny(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() == "kotlin.Any"
+    fun isAny(type: IrType): Boolean {
+        val fq = (type as? IrSimpleType)?.classFqName?.asString()
+        return fq == "kotlin.Any" || (ordered.get() == true && fq == "kotlin.Nothing" && type.isMarkedNullable())
+    }
 
     /**
      * P-203: true when Go's type of [type] is the empty interface, whatever Kotlin type it stands for: `Any` (also a named empty interface of a stub), `Comparable<*>`
@@ -315,8 +331,15 @@ object TypeMapper {
         if (type !is IrSimpleType || !type.isMarkedNullable()) return null
         val inner = type.makeNotNull()
         val fq = fqName(inner)
+        if (fq == "kotlin.Unit") return GoType.Struct()
         if (fq != null && fq != "kotlin.text.StringBuilder") PRIMITIVES[fq]?.let { return GoType.Named(null, it) }
+        if (isGoSlice(inner) && !isProjectedGoSlice(inner)) return nativeSlice(inner)
         if (isGoValueClass(inner)) return goClassType(inner)
+        if (isEntry(inner)) return entryType(inner).takeUnless { ordered.get() == true }
+        if (fq == "kotlin.collections.IndexedValue" && ordered.get() != true) return indexedValueType(inner)
+        if (isRuntime(inner) && runtimeType(type) is GoType.Pointer && runtimeType(inner) is GoType.Named)
+            return runtimeType(inner)
+        if (isRtEnum(inner)) return rtEnumType(inner)
         return if (isEnum(inner) || isValueClass(inner)) classType(inner) else null
     }
 
@@ -564,12 +587,32 @@ object TypeMapper {
      * A final class is `*T` and a nullable one the same pointer with `nil` as null (D11); an interface is the Go interface value of the
      * same name, nullable or not (`nil` is null, S3-05). Other kinds of class (enum, open ...) have their own ticket and no mapping before it.
      */
+    fun standardCompanion(comp: IrClass?): String? {
+        if (ordered.get() != true || comp?.isCompanion != true) return null
+        val name = (comp.parent as? IrClass)?.kotlinFqName?.asString() ?: return null
+        return name.takeIf { it in PRIMITIVES || it == "kotlin.Enum" || it == SHARING_STARTED }
+    }
+
     private fun classType(type: IrType): GoType? {
+        val owner=(type as? IrSimpleType)?.classOrNull?.takeIf { it.isBound }?.owner
+        standardCompanion(owner)?.let { name ->
+            val tag = when (name) {
+                "kotlin.Enum" -> GoType.Struct()
+                SHARING_STARTED -> GoType.Named("rt", "SharingPolicy")
+                else -> GoType.Named(null, PRIMITIVES.getValue(name))
+            }
+            return GoType.Pointer(GoType.Named("rt", "Companion", listOf(tag)))
+        }
+        if (owner?.kind==ClassKind.OBJECT && isContextKey(owner))
+            return GoType.Pointer(GoType.Named("rt","ContextKey"))
         val c = userClass(type) ?: return null
         val name = classNames.get()!!.invoke(c)!!
         // a generic class is the Go generic type of the same name instantiated by the mapped arguments; `Box<*>` is erased (ADR-0003)
         if (isErased(type)) return if (hasErasedInterface(type)) GoType.Named(null, name + ERASED_SUFFIX) else GoType.Named(null, "any")
-        val targs = if (c.typeParameters.isEmpty()) emptyList() else (type as IrSimpleType).arguments.map { a -> typeArgument((a as? IrTypeProjection)?.type ?: return null) ?: return null }
+        val targs = if (c.typeParameters.isEmpty()) emptyList() else (type as IrSimpleType).arguments.mapIndexed { i, a ->
+            val argument = (a as? IrTypeProjection)?.type ?: return null
+            GoSliceSlots.carrier(c.typeParameters[i], argument) ?: typeArgument(argument) ?: return null
+        }
         if (c.typeParameters.isNotEmpty() && genericProblem(type) != null) return null
         return when {
             // a value class is the named Go type of its one property (S3-14): the value itself, a nullable one a box like `Int?`
@@ -581,7 +624,7 @@ object TypeMapper {
             // an enum is its ordinal; a nullable enum would be `*Color` (S3-09) and has no mapping yet
             c.kind == ClassKind.ENUM_CLASS && !type.isMarkedNullable() -> QualifiedName.type(name)
             // an object is the pointer to its struct, the value of its variable (S3-03); a type test of it is the case `*Nil` (S3-07)
-            c.kind == ClassKind.OBJECT && !c.isCompanion && !type.isMarkedNullable() -> GoType.Pointer(QualifiedName.type(name))
+            c.kind == ClassKind.OBJECT && (ordered.get()==true || !c.isCompanion && !type.isMarkedNullable()) -> GoType.Pointer(QualifiedName.type(name))
             else -> null
         }
     }
@@ -611,12 +654,13 @@ object TypeMapper {
     private fun goClassType(type: IrType): GoType? {
         val c = goClass(type) ?: return null
         val stub = GoStub.of(c) ?: return null
+        if (stub.shape == "anonymous") return GoInterfaceTypes.literal(c, stub.methodCount)
         val qualifier = goQualifier.get() ?: return null
         // P-26 (Q159): a class argument is the struct where the Go type uses the parameter only as `*T` (`atomic.Pointer[Config]`), the pointer where it uses it bare; a mixed use has no form
         val targs = if (c.typeParameters.isEmpty()) emptyList() else (type as IrSimpleType).arguments.mapIndexed { i, a -> goTypeArgument((a as? IrTypeProjection)?.type ?: return null, stub.typeParams.getOrNull(i).orEmpty()) ?: return null }
         val named = GoType.Named(qualifier(stub.pkg, stub.pkgName.ifEmpty { null }), stub.name, targs)
         return when {
-            GoStub.isInterface(c) -> named
+            GoStub.isInterface(c) || GoStub.isFuncType(c) -> named
             GoStub.isValue(c) -> if (type.isMarkedNullable()) null else named
             else -> GoType.Pointer(named)
         }
@@ -626,23 +670,69 @@ object TypeMapper {
 
     /** The stdlib exception classes (`stdlib/src/kotlin/Throwable.kt`, `Exceptions.kt`), each the Go interface of the same name in `rt`; keep in step with `rt/throwable.go`. */
     val EXCEPTIONS: Set<String> = linkedSetOf(
-        "Throwable", "Exception", "Error", "RuntimeException", "IllegalArgumentException", "NumberFormatException", "IllegalStateException", "NullPointerException",
-        "IndexOutOfBoundsException", "ArithmeticException", "ClassCastException", "UnsupportedOperationException", "NoSuchElementException",
+        "Throwable", "Exception", "Error", "RuntimeException", "IllegalArgumentException", "ConcurrentModificationException", "NumberFormatException", "IllegalStateException", "NullPointerException",
+        "IndexOutOfBoundsException", "NegativeArraySizeException", "ArithmeticException", "ClassCastException", "UnsupportedOperationException", "NoSuchElementException",
         "NotImplementedError", "AssertionError", "UninitializedPropertyAccessException", "NoWhenBranchMatchedException", "GoError", "LinkageError", "ExceptionInInitializerError", "NoClassDefFoundError",
     )
 
-    private val COROUTINE_CONTEXTS: Set<String> = linkedSetOf("kotlinx.coroutines.CoroutineContext", "kotlinx.coroutines.CoroutineDispatcher", "kotlinx.coroutines.NonCancellable")
+    val RANGE_INTERFACES=setOf("kotlin.ranges.ClosedRange","kotlin.ranges.OpenEndRange","kotlin.ranges.ClosedFloatingPointRange")
+    val TIME_SOURCES=setOf("kotlin.time.AbstractLongTimeSource","kotlin.time.AbstractDoubleTimeSource")
+    fun isTimeSourceSubclass(t:IrType):Boolean = userClass(t)?.superTypes?.any { it.classFqName?.asString() in TIME_SOURCES }==true
+    fun isVolatile(f:IrField?):Boolean = f?.annotations?.any {
+        it.type.classFqName?.asString() in setOf("kotlin.concurrent.Volatile","kotlin.jvm.Volatile")
+    }==true
+    val CONTEXT_KEY_BASES = setOf("kotlin.coroutines.CoroutineContext.Key", "kotlin.coroutines.AbstractCoroutineContextKey")
+    fun isContextKey(c: IrClass): Boolean = c.superTypes.any {
+        it.classFqName?.asString() in CONTEXT_KEY_BASES
+    }
+    val DISPATCHER_BASES = setOf("kotlinx.coroutines.CoroutineDispatcher", "kotlinx.coroutines.MainCoroutineDispatcher",
+        "kotlinx.coroutines.CloseableCoroutineDispatcher")
+    val THREAD_CONTEXT_ELEMENTS = setOf("kotlinx.coroutines.CopyableThreadContextElement", "kotlinx.coroutines.ThreadContextElement")
+    fun isContextElement(c: IrClass): Boolean = c.superTypes.any {
+        it.classFqName?.asString() in THREAD_CONTEXT_ELEMENTS || it.classFqName?.asString() in DISPATCHER_BASES ||
+            it.classFqName?.asString() in setOf("kotlin.coroutines.CoroutineContext.Element","kotlin.coroutines.AbstractCoroutineContextElement","kotlin.coroutines.ContinuationInterceptor","kotlinx.coroutines.CoroutineDispatcher","kotlinx.coroutines.CoroutineExceptionHandler")
+    }
+    fun contextElementClass(type: IrType): Boolean {
+        if (type.classFqName?.asString() in COROUTINE_CONTEXTS) return true
+        var cls = type.classOrNull?.takeIf { it.isBound }?.owner
+        while (cls != null) {
+            if (isContextElement(cls)) return true
+            cls = superclass(cls)
+        }
+        return false
+    }
+    val CONTEXT_KEYS = mapOf(
+        "kotlin.coroutines.ContinuationInterceptor.Key" to "DispatcherKey",
+        "kotlinx.coroutines.CoroutineDispatcher.Key" to "CoroutineDispatcherKey",
+        "kotlinx.coroutines.Job.Key" to "JobKey",
+        "kotlinx.coroutines.CoroutineName.Key" to "NameKey",
+        "kotlinx.coroutines.CoroutineExceptionHandler.Key" to "HandlerKey",
+    )
+
+    fun isCoroutineInterface(type:IrType):Boolean = type.classFqName?.asString() == "kotlinx.coroutines.Deferred" || type.classFqName?.asString() in COROUTINE_CONTEXTS ||
+        type.classFqName?.asString() in THREAD_CONTEXT_ELEMENTS ||
+        type.classFqName?.asString() in setOf("kotlinx.coroutines.Runnable","kotlinx.coroutines.Job","kotlinx.coroutines.CompletableJob","kotlin.coroutines.Continuation")
+
+    fun isContextType(type: IrType): Boolean = type.classFqName?.asString() in COROUTINE_CONTEXTS &&
+        type.classFqName?.asString() != "kotlinx.coroutines.NonCancellable"
+
+    private val COROUTINE_CONTEXTS: Set<String> = DISPATCHER_BASES + linkedSetOf("kotlin.coroutines.AbstractCoroutineContextElement", "kotlin.coroutines.CoroutineContext.Element", "kotlin.coroutines.ContinuationInterceptor", "kotlin.coroutines.CoroutineContext", "kotlin.coroutines.EmptyCoroutineContext", "kotlinx.coroutines.CoroutineContext", "kotlinx.coroutines.CoroutineDispatcher", "kotlinx.coroutines.NonCancellable")
 
     /** The exception classes of `kotlinx.coroutines` (stdlib/src/kotlinx/coroutines/Coroutines.kt, ADR-0029), each the Go interface of the same name in `rt`. */
     private val COROUTINE_EXCEPTIONS: Set<String> = linkedSetOf(
-        "kotlinx.coroutines.CancellationException", "kotlinx.coroutines.TimeoutCancellationException",
+        "kotlin.coroutines.cancellation.CancellationException", "kotlinx.coroutines.CancellationException",
+        "kotlinx.coroutines.internal.UndeliveredElementException",
+        "kotlinx.coroutines.flow.internal.AbortFlowException", "kotlinx.coroutines.flow.internal.ChildCancelledException",
+        "kotlinx.coroutines.JobCancellationException", "kotlinx.coroutines.CompletionHandlerException",
+        "kotlinx.coroutines.DispatchException",
+        "kotlinx.coroutines.TimeoutCancellationException",
         "kotlinx.coroutines.channels.ClosedReceiveChannelException", "kotlinx.coroutines.channels.ClosedSendChannelException",
     )
 
     /** The name of the `rt` type of a stdlib exception class, or null for any other class. */
     fun exceptionName(c: IrClass): String? {
         val fq = c.kotlinFqName.asString()
-        if (fq in COROUTINE_EXCEPTIONS) return fq.substringAfterLast('.')
+        if (fq == "kotlin.text.CharacterCodingException" || fq in COROUTINE_EXCEPTIONS) return fq.substringAfterLast('.')
         return fq.removePrefix("kotlin.").takeIf { fq.startsWith("kotlin.") && "." !in it && it in EXCEPTIONS }
     }
 
@@ -654,15 +744,49 @@ object TypeMapper {
 
     /** `Ptr<T>` (S5-05, stdlib/src/gokotlin/Interop.kt) is the Go pointer `*T`: `ptr(x)` and `deref(p)` are `&x` and `*p`. */
     private fun pointerType(type: IrType): GoType? {
-        if (fqName(type) != "kotlin.Ptr" || type !is IrSimpleType) return null
+        if (type !is IrSimpleType) return null
+        when (type.classFqName?.asString()) {
+            "kotlin.go.Int32Ptr" -> return GoType.Pointer(GoType.Named(null, "int32"))
+            "kotlin.go.UInt32Ptr" -> return GoType.Pointer(GoType.Named(null, "uint32"))
+            "kotlin.go.UintptrPtr" -> return GoType.Pointer(GoType.Named(null, "uintptr"))
+            "kotlin.Ptr" -> Unit
+            else -> return null
+        }
         val arg = (type.arguments.firstOrNull() as? IrTypeProjection)?.type ?: return null
         return GoType.Pointer(typeArgument(arg) ?: return null)
     }
 
+    const val GO_SLICE = "kotlin.go.GoSlice"
+
+    fun isGoSlice(type: IrType): Boolean = type.classFqName?.asString() == GO_SLICE
+
+    // A star-projected slice can hold any []T. Using []any here would
+    // require a copy and lose the physical element type, nil and capacity.
+    fun isProjectedGoSlice(type: IrType): Boolean =
+        isGoSlice(type) && (type as? IrSimpleType)?.arguments?.singleOrNull().let {
+            it !is IrTypeProjection || it.variance != Variance.INVARIANT
+        }
+
+    private fun nativeSlice(type: IrType): GoType? {
+        if (type !is IrSimpleType || !isGoSlice(type)) return null
+        val arg = (type.arguments.singleOrNull() as? IrTypeProjection)?.type
+        if (isProjectedGoSlice(type)) {
+            val elem = arg?.let(::typeArgument) ?: GoType.Any()
+            return GoType.Pointer(GoType.Named("rt", "KList", listOf(elem)))
+        }
+        val raw = GoType.Slice(typeArgument(arg ?: return null) ?: return null)
+        return if (type.isMarkedNullable()) GoType.Pointer(raw) else raw
+    }
+
+    private fun nativeMap(type: IrType): GoType? {
+        if (type !is IrSimpleType || type.classFqName?.asString() != "kotlin.go.GoMap") return null
+        val args = type.arguments.map { (it as? IrTypeProjection)?.type?.let(::typeArgument) ?: return null }
+        if (args.size != 2) return null
+        return GoType.Map(args[0], args[1])
+    }
+
     private val CHANS = linkedMapOf(
         "kotlin.Chan" to ChanDir.BOTH, "kotlin.RecvChan" to ChanDir.RECV, "kotlin.RecvValChan" to ChanDir.RECV, "kotlin.SendChan" to ChanDir.SEND,
-        // P-30: the channels of kotlinx.coroutines.channels are the same Go channel types (stdlib/src/kotlinx/coroutines/channels/Channels.kt)
-        "kotlinx.coroutines.channels.Channel" to ChanDir.BOTH, "kotlinx.coroutines.channels.ReceiveChannel" to ChanDir.RECV, "kotlinx.coroutines.channels.SendChannel" to ChanDir.SEND,
     )
 
     /** `Chan<T>` / `RecvChan<T>` / `SendChan<T>` (S5-06, stdlib/src/gokotlin/Chan.kt) are the Go `chan T` / `<-chan T` / `chan<- T`; `nil` is a null channel. */
@@ -680,22 +804,67 @@ object TypeMapper {
 
     /** P-30: `ChannelResult<T>`, `ChannelIterator<T>` and `ProducerScope<T>` are the Go pointers to the structs of rt/channel.go. */
     private fun channelHelperType(type: IrType): GoType? {
-        val name = RT_CHANNEL_TYPES[(type as? IrSimpleType)?.classFqName?.asString()] ?: return null
-        val arg = ((type as? IrSimpleType)?.arguments?.singleOrNull() as? IrTypeProjection)?.type ?: return null
-        return GoType.Pointer(GoType.Named("rt", name, listOf(typeArgument(arg) ?: return null)))
+        if (type.classFqName?.asString() == "kotlin.coroutines.Continuation") {
+            val argument = (type as? IrSimpleType)?.arguments?.singleOrNull() ?: return null
+            val element = if (argument is IrTypeProjection) typeArgument(argument.type) ?: return null else GoType.Any()
+            return GoType.Named("rt", "Continuation", listOf(element))
+        }
+        if (type !is IrSimpleType) return null
+        val name = RT_CHANNEL_TYPES[type.classFqName?.asString()] ?: return null
+        val args = type.arguments.map { argument ->
+            if (argument !is IrTypeProjection && name in setOf("KotlinProducer", "CoroutineChannel", "ChannelResult", "CancellableContinuation"))
+                return@map GoType.Any()
+            val element = (argument as? IrTypeProjection)?.type ?: return null
+            typeArgument(element) ?: return null
+        }
+        return GoType.Pointer(GoType.Named("rt", name, args))
+    }
+
+    fun isChannelEndpoint(type: IrType): Boolean = when (RT_CHANNEL_TYPES[type.classFqName?.asString()]) {
+        "KotlinProducer", "CoroutineChannel" -> true
+        else -> false
     }
 
     private val RT_CHANNEL_TYPES = linkedMapOf(
+        "kotlinx.coroutines.selects.SelectBuilder" to "SelectBuilder",
+        "kotlinx.coroutines.selects.SelectClause0" to "SelectClause0",
+        "kotlinx.coroutines.selects.SelectClause1" to "SelectClause1",
+        "kotlinx.coroutines.selects.SelectClause2" to "SelectClause2",
+        "kotlinx.coroutines.CancellableContinuation" to "CancellableContinuation",
         "kotlinx.coroutines.channels.ChannelResult" to "ChannelResult", "kotlinx.coroutines.channels.ChannelIterator" to "ChannelIterator",
-        "kotlinx.coroutines.channels.ProducerScope" to "ProducerScope",
+        "kotlinx.coroutines.channels.ProducerScope" to "KotlinProducer",
+        "kotlinx.coroutines.channels.Channel" to "CoroutineChannel",
+        "kotlinx.coroutines.channels.BroadcastChannel" to "CoroutineChannel",
+        "kotlinx.coroutines.channels.ConflatedBroadcastChannel" to "CoroutineChannel",
+        "kotlinx.coroutines.channels.BroadcastChannelImpl" to "CoroutineChannel",
+        "kotlinx.coroutines.channels.BufferedChannel" to "CoroutineChannel",
+        "kotlinx.coroutines.channels.ConflatedBufferedChannel" to "CoroutineChannel",
+        "kotlinx.coroutines.channels.ReceiveChannel" to "CoroutineChannel",
+        "kotlinx.coroutines.channels.SendChannel" to "CoroutineChannel",
     )
 
-    /** P-33: `Flow<T>` is the Go function type `rt.Flow[T]`, a `FlowCollector<T>` the `emit` function `func(context.Context, T)` (stdlib/src/kotlinx/coroutines/flow/Flow.kt). */
+    /** Kotlin/Go retains the flow and collector objects. Only the native operator
+     * calls extract a suspend callback. The source backend keeps its function ABI. */
+    private val HOT_FLOWS=setOf("kotlinx.coroutines.flow.SharedFlow","kotlinx.coroutines.flow.MutableSharedFlow",
+        "kotlinx.coroutines.flow.StateFlow","kotlinx.coroutines.flow.MutableStateFlow")
+    fun isHotFlow(type:IrType):Boolean=(type as? IrSimpleType)?.classFqName?.asString() in HOT_FLOWS
+    const val FLOW = "kotlinx.coroutines.flow.Flow"
+    const val ABSTRACT_FLOW = "kotlinx.coroutines.flow.AbstractFlow"
+    const val SHARING_STARTED = "kotlinx.coroutines.flow.SharingStarted"
+    const val FLOW_COLLECTOR = "kotlinx.coroutines.flow.FlowCollector"
+    val FLOW_BASES = setOf(FLOW, ABSTRACT_FLOW, FLOW_COLLECTOR)
+    fun isColdFlow(type: IrType): Boolean =
+        type.classFqName?.asString().let { it == FLOW || it == ABSTRACT_FLOW }
+    fun isFlowCollector(type: IrType): Boolean = type.classFqName?.asString() == FLOW_COLLECTOR
     private fun flowType(type: IrType): GoType? {
-        val fq = (type as? IrSimpleType)?.classFqName?.asString()
-        if (fq != "kotlinx.coroutines.flow.Flow" && fq != "kotlinx.coroutines.flow.FlowCollector") return null
-        val arg = typeArgument((type.arguments.singleOrNull() as? IrTypeProjection)?.type ?: return null) ?: return null
-        if (fq == "kotlinx.coroutines.flow.Flow") return GoType.Named("rt", "Flow", listOf(arg))
+        if (type !is IrSimpleType || type.classFqName?.asString() !in FLOW_BASES) return null
+        val arg = when (val parameter = type.arguments.singleOrNull()) {
+            is IrStarProjection -> GoType.Any()
+            is IrTypeProjection -> typeArgument(parameter.type) ?: return null
+            else -> return null
+        }
+        if (ordered.get() == true) return GoType.Named("rt", if (isColdFlow(type)) "FlowRef" else "CollectorRef", listOf(arg))
+        if (isColdFlow(type)) return GoType.Named("rt","Flow",listOf(arg))
         return GoType.Func(Signature(listOf(Param(null, contextType()), Param(null, arg)), emptyList()))
     }
 
@@ -705,18 +874,36 @@ object TypeMapper {
     /** True for `CoroutineScope` (the Go `*rt.Scope`). */
     fun isCoroutineScope(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() == "kotlinx.coroutines.CoroutineScope"
 
+    fun isScopeImplementation(type: IrType): Boolean =
+        type.classFqName?.asString() == "kotlinx.coroutines.AbstractCoroutine" ||
+            userClass(type)?.superTypes?.any { isCoroutineScope(it) ||
+                it.classFqName?.asString() == "kotlinx.coroutines.AbstractCoroutine" } == true
+
     /** True for `kotlin.Chan`, `RecvChan` and `SendChan`, nullable or not. */
     fun isChan(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() in CHANS
 
     /** `Job` (P-28) is the Go interface `rt.Job` (a `Deferred` is one too): `nil` is null. */
     private fun jobType(type: IrType): GoType? =
-        if ((type as? IrSimpleType)?.classFqName?.asString() == "kotlinx.coroutines.Job") GoType.Named("rt", "Job") else null
+        if ((type as? IrSimpleType)?.classFqName?.asString() in listOf("kotlinx.coroutines.Job","kotlinx.coroutines.CompletableJob","kotlinx.coroutines.NonCancellable")) GoType.Named("rt", "Job") else null
 
-    /** `Deferred<T>` (P-28) is the Go pointer to `rt.Deferred[T]`, the Job with a result of rt/job.go; `Deferred<Unit>` is `*rt.Deferred[struct{}]`. */
+    val JOB_CLASSES = setOf("kotlinx.coroutines.Job", "kotlinx.coroutines.CompletableJob",
+        "kotlinx.coroutines.Deferred", "kotlinx.coroutines.CompletableDeferred")
+    fun isJobType(type: IrType): Boolean = type.classFqName?.asString() in JOB_CLASSES
+    fun isDeferred(type: IrType): Boolean = type.classFqName?.asString() in
+        setOf("kotlinx.coroutines.Deferred", "kotlinx.coroutines.CompletableDeferred")
+
+    /** A read-only Deferred can be projected or delegated while retaining
+     * the original job and result. A projected completable view delegates writes to the original cell. */
     private fun deferredType(type: IrType): GoType? {
-        if ((type as? IrSimpleType)?.classFqName?.asString() != "kotlinx.coroutines.Deferred") return null
-        val arg = (type.arguments.firstOrNull() as? IrTypeProjection)?.type ?: return null
-        return GoType.Pointer(GoType.Named("rt", "Deferred", listOf(typeArgument(arg) ?: return null)))
+        if (!isDeferred(type)) return null
+        val arg = ((type as IrSimpleType).arguments.firstOrNull() as? IrTypeProjection)?.type
+        val item = if (arg != null) typeArgument(arg) ?: return null
+            else if (ordered.get() == true) GoType.Any() else return null
+        if (ordered.get() == true) {
+            val name = if (type.classFqName?.asString() == "kotlinx.coroutines.Deferred") "DeferredRef" else "CompletableDeferredRef"
+            return GoType.Named("rt", name, listOf(item))
+        }
+        return GoType.Pointer(GoType.Named("rt", "Deferred", listOf(item)))
     }
 
     /** `Lazy<T>` (S3-16) is the Go pointer to `rt.Lazy[T]`, the box of rt/lazy.go; the reads of its value are `Get()` (stdlib/src/kotlin/Lazy.kt). */
@@ -730,10 +917,20 @@ object TypeMapper {
      * `Iterator<T>` of the stdlib (S3-19) is the Go interface `rt.Iterator[T]` (rt/iterator.go): a class of the user's code that implements it has the
      * methods, and nil is null. `Iterable<T>` stays the slice view of ADR-0004 (its user implementations are used through their class).
      */
+    const val CODE_POINT_ITERATOR = "kotlin.text.unicode.CodePointIterator"
+    const val CODE_POINT_SEQUENCE = "kotlin.text.unicode.CodePointSequence"
+
     private fun iteratorType(type: IrType): GoType? {
+        if (type.classFqName?.asString() == CODE_POINT_ITERATOR)
+            return GoType.Named("rt", "Iterator", listOf(GoType.Named("rt","CodePoint")))
+        val primitive = type.classFqName?.asString()?.removePrefix("kotlin.collections.")?.removeSuffix("Iterator")
+        if (primitive!=null && Builtins.isArrayClass("kotlin."+primitive+"Array") && primitive.isNotEmpty()) {
+            val element=mapFq("kotlin.$primitive") ?: return null
+            return GoType.Named("rt","Iterator",listOf(element))
+        }
         if (!isIterator(type)) return null
-        val arg = ((type as? IrSimpleType)?.arguments?.firstOrNull() as? IrTypeProjection)?.type ?: return null
-        return GoType.Named("rt", "Iterator", listOf(typeArgument(arg) ?: return null))
+        val arg = ((type as? IrSimpleType)?.arguments?.firstOrNull() as? IrTypeProjection)?.type
+        return GoType.Named("rt", "Iterator", listOf(arg?.let(::typeArgument) ?: GoType.Any()))
     }
 
     /**
@@ -742,26 +939,37 @@ object TypeMapper {
      */
     private fun iterableType(type: IrType): GoType? {
         if (!isIterable(type)) return null
-        val arg = ((type as? IrSimpleType)?.arguments?.firstOrNull() as? IrTypeProjection)?.type ?: return null
-        return GoType.Named("rt", "Iterable", listOf(typeArgument(arg) ?: return null))
+        val arg = ((type as? IrSimpleType)?.arguments?.firstOrNull() as? IrTypeProjection)?.type
+        return GoType.Named("rt", "Iterable", listOf(arg?.let(::typeArgument) ?: GoType.Any()))
     }
 
     /**
-     * `Sequence<T>` (P-06, ADR-0023) is Go's `iter.Seq[T]` (`func(yield func(T) bool)`, range-over-func): `for x in seq` is `for x := range seq`, an operator is a function
-     * that returns a new iterator, and nothing runs until a terminal operation (or the loop) calls it. `nil` is a null sequence.
+     * Kotlin/Go distinguishes acquiring an iterator from reading it. The
+     * Go boundary still uses iter.Seq, which has only the second step.
      */
     private fun sequenceType(type: IrType): GoType? {
         if (!isSequence(type)) return null
-        val arg = ((type as? IrSimpleType)?.arguments?.firstOrNull() as? IrTypeProjection)?.type ?: return null
+        val arg = ((type as? IrSimpleType)?.arguments?.firstOrNull() as? IrTypeProjection)?.type
         val qualifier = goQualifier.get() ?: return null
-        return GoType.Named(qualifier("iter", null), "Seq", listOf(typeArgument(arg) ?: return null))
+        val args = if (type.classFqName?.asString() == CODE_POINT_SEQUENCE)
+            listOf(GoType.Named("rt", "CodePoint")) else listOf(arg?.let(::typeArgument) ?: GoType.Any())
+        if (ordered.get() == true) return GoType.Pointer(GoType.Named("rt", "KSequence", args))
+        return GoType.Named(qualifier("iter", null), "Seq", args)
     }
 
-    /** True for `kotlin.sequences.Sequence`, nullable or not: Go's `iter.Seq`. */
-    fun isSequence(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() == "kotlin.sequences.Sequence"
+    fun isReferenceSequence(type: IrType): Boolean = ordered.get() == true && isSequence(type)
+
+    fun implementsSequence(type: IrType): Boolean =
+        !isSequence(type) && userClass(type)?.superTypes?.any { isSequence(it) } == true
+
+    fun isSequence(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() in
+        setOf("kotlin.sequences.Sequence", CODE_POINT_SEQUENCE)
 
     /** True for `kotlin.collections.Iterable`, nullable or not: the Go interface `rt.Iterable` (Q124). */
-    fun isIterable(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() == "kotlin.collections.Iterable"
+    fun isIterable(type: IrType): Boolean = when ((type as? IrSimpleType)?.classFqName?.asString()) {
+        "kotlin.collections.Iterable", "kotlin.collections.MutableIterable" -> true
+        else -> false
+    }
 
     /** `AutoCloseable` / `Closeable` of the stdlib (S4-04) are the Go interfaces `rt.AutoCloseable` / `rt.Closeable` (rt/closeable.go); nil is null. */
     private fun closeableType(type: IrType): GoType? = when ((type as? IrSimpleType)?.classFqName?.asString()) {
@@ -781,12 +989,59 @@ object TypeMapper {
     fun isComparator(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() == "kotlin.Comparator"
 
     /** True for `kotlin.collections.Iterator` (S3-19), nullable or not: the Go interface `rt.Iterator`. */
-    fun isIterator(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() == "kotlin.collections.Iterator" 
+    fun isIterator(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() in
+        setOf("kotlin.collections.Iterator", CODE_POINT_ITERATOR)
 
     // ------------------------------------------------------------ stdlib enums in rt (S3-28)
 
     /** The stdlib enum classes with a Go type in rt (rt/lazy.go): the Go named int of the same name, its entries the rt constants `TypeEntry` (`LazyThreadSafetyModeNone`). */
-    private val RT_ENUMS: Set<String> = linkedSetOf("kotlin.LazyThreadSafetyMode")
+    // Standard library bindings reside in the library itself. MixGo receives
+    // ordinary types and does not need new rules for new runtime packages.
+    private fun nativeBinding(c: IrClass) = c.annotations.firstOrNull {
+        it.type.classFqName?.asString()=="gokotlin.internal.GoRuntime" &&
+            c.fileOrNull?.fileEntry?.name?.startsWith("<stdlib>") == true
+    }
+
+    fun runtimeSingleton(c: IrClass): String? = nativeBinding(c)?.let {
+        (GoStub.argument(it,"singleton") as? String)?.takeIf(String::isNotEmpty)
+    }
+
+    // These Kotlin classifiers overlap in Go: both a MutableList and a
+    // GoSlice may be *KList[E], and a star does not imply E = any. Keep
+    // the regular source-level tests even in when / if optimizations.
+    fun needsRuntimeTest(type: IrType): Boolean = needsClassifierCheck(type) || ordered.get() == true &&
+        (isGoSlice(type) || isObjectList(type) || isIterable(type) || isAbstractCollection(type) ||
+            type.classFqName?.asString() == "kotlin.collections.RandomAccess")
+
+    fun needsClassifierCheck(type: IrType): Boolean = ordered.get() == true &&
+        (isAnnotation(type) || type.classFqName?.asString() in CLASSIFIER_CASTS)
+
+    fun isAnnotation(type: IrType): Boolean = ordered.get() == true &&
+        (type.classFqName?.asString() == "kotlin.Annotation" ||
+            type.classOrNull?.takeIf { it.isBound }?.owner?.kind == ClassKind.ANNOTATION_CLASS)
+
+    fun isRuntime(type: IrType): Boolean =
+        (type as? IrSimpleType)?.classOrNull?.takeIf { it.isBound }?.owner?.let { nativeBinding(it) } != null
+
+    private fun runtimeType(type: IrType): GoType? {
+        if (type !is IrSimpleType) return null
+        val klass = type.classOrNull?.takeIf { it.isBound }?.owner ?: return null
+        val binding = nativeBinding(klass) ?: return null
+        val name = GoStub.argument(binding,"name") as? String ?: return null
+        val pointer = GoStub.argument(binding,"pointer") != false
+        val args = if(name=="KProperty" || name=="KClass" ||
+            type.classFqName?.asString() in THREAD_CONTEXT_ELEMENTS) emptyList() else type.arguments.map { arg ->
+            if (arg is IrTypeProjection) typeArgument(arg.type) ?: return null else GoType.Any()
+        }
+        val target=GoType.Named("rt",name,args)
+        return if (pointer || type.isMarkedNullable() && klass.kind!=ClassKind.INTERFACE && name!="AbstractCoroutine") GoType.Pointer(target) else target
+    }
+
+    private val RT_ENUMS: Set<String> = linkedSetOf(
+        "kotlin.DeprecationLevel", "kotlin.RequiresOptIn.Level", "kotlin.annotation.AnnotationTarget", "kotlin.annotation.AnnotationRetention",
+        "kotlin.contracts.InvocationKind",
+        "kotlin.reflect.KVariance","kotlin.LazyThreadSafetyMode","kotlin.time.DurationUnit","kotlin.io.encoding.Base64.PaddingOption","kotlin.text.RegexOption","kotlin.text.CharCategory",
+        "kotlinx.coroutines.CoroutineStart","kotlinx.coroutines.channels.BufferOverflow","kotlinx.coroutines.flow.SharingCommand")
 
     /** True for a (non-null) stdlib enum with a Go type in rt, e.g. `LazyThreadSafetyMode`. */
     fun isRtEnum(type: IrType): Boolean = fqName(type) in RT_ENUMS
@@ -795,7 +1050,10 @@ object TypeMapper {
     fun rtEnumEntryName(type: IrType, entry: String): String = rtEnumName(type) + entry.split('_').joinToString("") { it.lowercase().replaceFirstChar(Char::uppercaseChar) }
 
     /** The Go name of the rt type of a stdlib enum: `LazyThreadSafetyMode`. */
-    fun rtEnumName(type: IrType): String = fqName(type)!!.substringAfterLast('.')
+    fun rtEnumName(type: IrType): String = when (val name = fqName(type)!!) {
+        "kotlin.RequiresOptIn.Level" -> "OptInLevel"
+        else -> name.substringAfterLast('.')
+    }
 
     private fun rtEnumType(type: IrType): GoType? = if (isRtEnum(type)) GoType.Named("rt", rtEnumName(type)) else null
 
@@ -804,8 +1062,8 @@ object TypeMapper {
     /** `Result<T>` of the stdlib is the Go pointer to `rt.Result[T]` (rt/result.go), used like a class (`Pair`, ADR-0007); `nil` is a null result. */
     private fun resultType(type: IrType): GoType? {
         if (!isResult(type) || type !is IrSimpleType) return null
-        val arg = (type.arguments.singleOrNull() as? IrTypeProjection)?.type ?: return null
-        return GoType.Pointer(GoType.Named("rt", "Result", listOf(typeArgument(arg) ?: return null)))
+        val arg = libraryArgument(type.arguments.singleOrNull() ?: return null) ?: return null
+        return GoType.Pointer(GoType.Named("rt", "Result", listOf(arg)))
     }
 
     /** True for `kotlin.Result`, nullable or not. */
@@ -815,29 +1073,55 @@ object TypeMapper {
 
     private val TUPLES = linkedMapOf("kotlin.Pair" to "Pair", "kotlin.Triple" to "Triple")
 
+    private fun libraryArgument(arg: IrTypeArgument): GoType? =
+        if (arg is IrStarProjection && ordered.get() == true) GoType.Any()
+        else (arg as? IrTypeProjection)?.type?.let(::typeArgument)
+
+    // These values carry Kotlin identity that a plain Go type assertion
+    // would lose through a shared carrier or an erased type argument.
+    val CLASSIFIER_CASTS = RANGE_INTERFACES + setOf(
+        "kotlin.time.AbstractLongTimeSource", "kotlin.time.AbstractDoubleTimeSource",
+        "kotlin.ranges.IntRange", "kotlin.ranges.CharRange", "kotlin.ranges.LongRange",
+        "kotlin.ranges.UIntRange", "kotlin.ranges.ULongRange", "kotlin.text.unicode.CodePointRange",
+        "kotlin.io.encoding.Base64.Default", "kotlin.time.Clock.System", "kotlin.time.TestTimeSource",
+        "kotlin.time.TimeSource.Monotonic", "kotlin.concurrent.atomics.AtomicArray",
+        "kotlin.concurrent.atomics.AtomicReference", "kotlin.Result", "kotlin.time.TimedValue",
+        "kotlinx.coroutines.CancellableContinuation", "kotlinx.coroutines.sync.Mutex",
+        "kotlinx.coroutines.sync.Semaphore",
+        "kotlin.Pair", "kotlin.Triple", "kotlin.collections.ArrayDeque", "kotlin.collections.IndexedValue",
+        "kotlin.collections.AbstractList", "kotlin.collections.AbstractMutableList",
+        "kotlin.time.TimeSource.Monotonic.ValueTimeMark"
+    )
+
     /** `Pair<A, B>` / `Triple<A, B, C>` is the Go pointer to `rt.Pair[A, B]` / `rt.Triple[A, B, C]` (rt/tuples.go); `nil` is a null tuple. */
     private fun tupleType(type: IrType): GoType? {
         if (type !is IrSimpleType) return null
         val name = TUPLES[type.classFqName?.asString()] ?: return null
-        val targs = type.arguments.map { a -> typeArgument((a as? IrTypeProjection)?.type ?: return null) ?: return null }
+        val targs = type.arguments.map { a -> libraryArgument(a) ?: return null }
         return GoType.Pointer(GoType.Named("rt", name, targs))
     }
 
     /** True for `kotlin.Pair` and `kotlin.Triple`, nullable or not. */
     fun isTuple(type: IrType): Boolean = (type as? IrSimpleType)?.classFqName?.asString() in TUPLES
 
-    /** `Map.Entry<K, V>` is the Go struct value `rt.Entry[K, V]`, which the lambdas of `Map.filter` and `mapValues` receive; a nullable entry has no mapping. */
+    /** In the joint compiler Map.Entry is a live read interface. Legacy
+     * source output retains the struct representation. */
     private fun entryType(type: IrType): GoType? {
-        if (!isEntry(type) || type !is IrSimpleType || type.isMarkedNullable()) return null
-        val targs = type.arguments.map { a -> typeArgument((a as? IrTypeProjection)?.type ?: return null) ?: return null }
-        return GoType.Named("rt", "Entry", targs)
+        if (!isEntry(type) || type !is IrSimpleType || type.isMarkedNullable() && ordered.get() != true) return null
+        val targs = type.arguments.map { a ->
+            if (a is IrStarProjection && ordered.get()==true) GoType.Any()
+            else typeArgument((a as? IrTypeProjection)?.type ?: return null) ?: return null
+        }
+        return GoType.Named("rt", if (ordered.get()==true) "ReadEntry" else "Entry", targs)
     }
 
-    /** `IndexedValue<T>` is the Go struct value `rt.IndexedValue[T]` (P-129, Q435): what `xs.withIndex()` of a list yields; a nullable one has no mapping. */
+    /** The mixed backend preserves IndexedValue reference identity. */
     private fun indexedValueType(type: IrType): GoType? {
-        if (type !is IrSimpleType || type.classFqName?.asString() != "kotlin.collections.IndexedValue" || type.isMarkedNullable()) return null
-        val targs = type.arguments.map { a -> typeArgument((a as? IrTypeProjection)?.type ?: return null) ?: return null }
-        return GoType.Named("rt", "IndexedValue", targs)
+        if (type !is IrSimpleType || type.classFqName?.asString() != "kotlin.collections.IndexedValue" ||
+            type.isMarkedNullable() && ordered.get() != true) return null
+        val targs = type.arguments.map { a -> libraryArgument(a) ?: return null }
+        val item = GoType.Named("rt", "IndexedValue", targs)
+        return if (ordered.get() == true) GoType.Pointer(item) else item
     }
 
     /** True for `kotlin.collections.Map.Entry`, nullable or not. */
@@ -876,19 +1160,20 @@ object TypeMapper {
     }
 
     /** True when a value of [type] can be `null` in Go as `nil`: a class reference or an interface value (nullable or not). */
-    fun isNilable(type: IrType): Boolean = (type.isMarkedNullable() && FuncTypes.isFunctionType(type)) || isException(type) || isChan(type) || isTuple(type) || isIterator(type) || isIterable(type) || isSequence(type) || isResult(type) || closeableType(type) != null || isComparator(type) || (classType(type) ?: goClassType(type)).let { it is GoType.Pointer || (it is GoType.Named && (isInterface(type) || isErased(type))) } || isBoxed(type) || isNilablePointerStdlib(type) || isAny(type) || isComparable(type) || isNumber(type) || isNullableCollection(type) || isNullableArray(type)
+    fun isNilable(type: IrType): Boolean = goClass(type)?.let { GoStub.isInterface(it) || GoStub.isFuncType(it) } == true || isProjectedGoSlice(type) || type.classFqName?.asString()=="kotlin.go.GoMap" || pointerType(type)!=null || isAnnotation(type) || indexedValueType(type) is GoType.Pointer || isEnumBase(type) || isColdFlow(type) || isFlowCollector(type) || isReferenceArray(type) || ordered.get() == true && isEntry(type) || standardCompanion(type.classOrNull?.takeIf { it.isBound }?.owner) != null || isCharSequence(type) || isCoroutineInterface(type) || (isRuntime(type) && (type.isMarkedNullable() || runtimeType(type) is GoType.Pointer)) || jobType(type) != null || deferredType(type) != null || channelHelperType(type)!=null || (type.isMarkedNullable() && FuncTypes.isFunctionType(type)) || isException(type) || isChan(type) || isTuple(type) || isIterator(type) || isIterable(type) || isSequence(type) || isResult(type) || closeableType(type) != null || isComparator(type) || (classType(type) ?: goClassType(type)).let { it is GoType.Pointer || (it is GoType.Named && (isInterface(type) || isErased(type))) } || isBoxed(type) || isNilablePointerStdlib(type) || isAny(type) || isComparable(type) || isNumber(type) || isNullableCollection(type) || isNullableArray(type)
 
     /** True when [type] is a Go interface of a user interface or open class (an assignment of a nullable class reference to it needs a nil check, S3-05). */
-    fun isInterface(type: IrType): Boolean = isException(type) || isIterable(type) || hasErasedInterface(type) || userClass(type)?.let { it.kind == ClassKind.INTERFACE || isOpenClass(it) } == true && classType(type) != null || goClass(type)?.let { GoStub.isInterface(it) } == true
+    fun isInterface(type: IrType): Boolean = isEnumBase(type) || isCharSequence(type) || isCoroutineInterface(type) || type.classFqName?.asString() == "kotlin.random.Random" || isAbstractCollection(type) || isException(type) || isIterable(type) || hasErasedInterface(type) || userClass(type)?.let { it.kind == ClassKind.INTERFACE || isOpenClass(it) } == true && classType(type) != null || goClass(type)?.let { GoStub.isInterface(it) } == true
 
     /** The class of a type for the question "is it the same class": a class of the user's code or a stub class. */
     fun classOf(type: IrType): IrClass? = userClass(type) ?: goClass(type)
 
     private const val COLLECTIONS = "kotlin.collections."
     private const val ENUM_ENTRIES = "kotlin.enums.EnumEntries"
-    private val SLICE_TYPES = setOf("List", "Collection")
-    private val MAP_TYPES = setOf("Map", "MutableMap")
-    private val SET_TYPES = setOf("Set", "MutableSet")
+    private val SLICE_TYPES = setOf("List", "ArrayList", "Collection")
+    val HASH_IMPLEMENTATIONS = setOf("HashMap", "LinkedHashMap", "HashSet", "LinkedHashSet")
+    private val MAP_TYPES = setOf("Map", "MutableMap", "AbstractMap", "AbstractMutableMap", "HashMap", "LinkedHashMap")
+    private val SET_TYPES = setOf("Set", "MutableSet", "AbstractSet", "AbstractMutableSet", "HashSet", "LinkedHashSet")
 
     /** The key types of a Go `map` that keep Kotlin's `equals` (Q11): primitives that compare by value, and `String`. `Float`/`Double` differ for NaN and `-0.0`. */
     private val KEY_TYPES: Set<String> = linkedSetOf(
@@ -897,24 +1182,34 @@ object TypeMapper {
     )
 
     /** True for `MutableList<E>`: the one collection that is a pointer to a slice (ADR-0004). */
-    fun isMutableList(type: IrType): Boolean = fqName(type) == COLLECTIONS + "MutableList"
+    fun isCharSequence(type:IrType):Boolean = ordered.get()==true && type.classFqName?.asString()=="kotlin.CharSequence"
+    fun isObjectList(type: IrType):Boolean = ordered.get()==true &&
+        type.classFqName?.asString() in setOf(ENUM_ENTRIES,"kotlin.collections.List","kotlin.collections.ArrayList","kotlin.collections.MutableList","kotlin.collections.AbstractList","kotlin.collections.AbstractMutableList")
+    fun isMutableList(type: IrType): Boolean = !isObjectList(type) && fqName(type) == COLLECTIONS + "MutableList"
 
     /** True for a read-only view that is a Go slice: `List`, `Collection`, `Iterable`. */
-    fun isSliceView(type: IrType): Boolean = fqName(type)?.let { (it.startsWith(COLLECTIONS) && it.removePrefix(COLLECTIONS) in SLICE_TYPES) || it == ENUM_ENTRIES } == true
+    fun isAbstractCollection(type:IrType):Boolean = ordered.get()==true &&
+        type.classFqName?.asString() in setOf("kotlin.collections.Collection","kotlin.collections.MutableCollection")
+    fun isUnsignedArray(type: IrType): Boolean = ordered.get() == true && when (type.classFqName?.asString()) {
+        "kotlin.UByteArray", "kotlin.UShortArray", "kotlin.UIntArray", "kotlin.ULongArray" -> true
+        else -> false
+    }
+    fun isDeque(type:IrType):Boolean = type.classFqName?.asString()=="kotlin.collections.ArrayDeque"
+    fun isSliceView(type: IrType): Boolean = !isObjectList(type) && !isAbstractCollection(type) && fqName(type)?.let { (it.startsWith(COLLECTIONS) && it.removePrefix(COLLECTIONS) in SLICE_TYPES) || it == ENUM_ENTRIES } == true
 
     /**
      * True for a non-null `List` / `MutableList` / `Collection` / `Iterable` / `Set` / `MutableSet` / `Map` / `MutableMap`: the types whose text, equality and hash are structural (P-10, Q169; `rt.ToString`, `rt.Equals`, `rt.HashCode`).
      * P-256 (Q608): `EnumEntries<E>` (`Color.entries`) is a `List<E>`, the slice of the entries: it prints `[RED, GREEN]` as a list does, not as Go's `fmt` prints a slice.
      */
     fun isCollection(type: IrType): Boolean =
-        !type.isMarkedNullable() && fqName(type)?.let { (it.startsWith(COLLECTIONS) && it.removePrefix(COLLECTIONS).let { n -> n in SLICE_TYPES || n in MAP_TYPES || n in SET_TYPES || n == "MutableList" }) || it == ENUM_ENTRIES } == true
+        !type.isMarkedNullable() && isAbstractCollection(type) || !type.isMarkedNullable() && fqName(type)?.let { (it.startsWith(COLLECTIONS) && it.removePrefix(COLLECTIONS).let { n -> n in SLICE_TYPES || n in MAP_TYPES || n in SET_TYPES || n == "MutableList" }) || it == ENUM_ENTRIES } == true
 
     /** The names (below `kotlin.collections.`) of the collection types whose nullable form is the Go slice, map or `*[]T` itself, `nil` being `null` (ADR-0019). */
     private fun isCollectionName(name: String): Boolean = name in SLICE_TYPES || name in MAP_TYPES || name in SET_TYPES || name == "MutableList"
 
     /** True for `List<E>?`, `Set<E>?`, `Map<K, V>?`, `MutableList<E>?` ...: the Go type of the non-null collection, in which `nil` is `null` (ADR-0019). */
     fun isNullableCollection(type: IrType): Boolean =
-        type is IrSimpleType && type.isMarkedNullable() && fqName(type.makeNotNull())?.let { it.startsWith(COLLECTIONS) && isCollectionName(it.removePrefix(COLLECTIONS)) } == true
+        type is IrSimpleType && type.isMarkedNullable() && (isAbstractCollection(type) || fqName(type.makeNotNull())?.let { it.startsWith(COLLECTIONS) && isCollectionName(it.removePrefix(COLLECTIONS)) } == true)
 
     private fun nullableCollectionType(type: IrType): GoType? = if (isNullableCollection(type)) collectionType(type.makeNotNull()) else null
 
@@ -922,12 +1217,12 @@ object TypeMapper {
      * P-365 (MK-36): the stdlib classes whose Go type is a pointer that already has a nil, so their nullable form is the same pointer, nil being null (the
      * `StringBuilder?` rule of [boxedElem], not a box). `ByteBuilder?` is `*rt.ByteBuilder`: `var buf: ByteBuilder? = null`, `buf == null`, a smart cast.
      */
-    private val NIL_POINTER_STDLIB: Set<String> = linkedSetOf("kotlin.text.ByteBuilder")
+    private val NIL_POINTER_STDLIB: Set<String> = DISPATCHER_BASES + linkedSetOf("kotlin.coroutines.CoroutineContext","kotlin.coroutines.CoroutineContext.Element","kotlinx.coroutines.Runnable","kotlin.text.ByteBuilder","kotlin.random.Random","kotlinx.coroutines.CoroutineName","kotlinx.coroutines.CoroutineExceptionHandler","kotlinx.coroutines.CoroutineScope","kotlinx.coroutines.DisposableHandle","kotlin.coroutines.ContinuationInterceptor","kotlinx.coroutines.CoroutineDispatcher","kotlinx.coroutines.CoroutineExceptionHandler")
 
     /** True for a nullable [NIL_POINTER_STDLIB] class, whose Go type is nil-able ([isNilable]). */
     fun isNilablePointerStdlib(type: IrType): Boolean = type is IrSimpleType && type.isMarkedNullable() && fqName(type.makeNotNull()) in NIL_POINTER_STDLIB
 
-    private fun nullablePointerType(type: IrType): GoType? = if (isNilablePointerStdlib(type)) mapFq(fqName(type.makeNotNull())!!) else null
+    private fun nullablePointerType(type: IrType): GoType? = if (isCharSequence(type) || isNilablePointerStdlib(type)) mapFq(fqName(type.makeNotNull())!!) else null
 
     /** True for a collection that is a Go slice view (`List`, `Collection`, `Iterable`), nullable or not. */
     fun isSliceViewOrNullable(type: IrType): Boolean = isSliceView(if (type.isMarkedNullable()) type.makeNotNull() else type)
@@ -947,19 +1242,29 @@ object TypeMapper {
     private fun collectionType(type: IrType): GoType? {
         val fq = fqName(type) ?: return null
         // `Color.entries` is a read-only list: the slice of the entries
-        if (fq == ENUM_ENTRIES) return ((type as IrSimpleType).arguments.singleOrNull() as? IrTypeProjection)?.type?.let(::map)?.let { GoType.Slice(it) }
+        if (fq == ENUM_ENTRIES) return ((type as IrSimpleType).arguments.singleOrNull() as? IrTypeProjection)?.type?.let(::map)?.let {
+            if (isObjectList(type)) GoType.Pointer(GoType.Named("rt","KList",listOf(it))) else GoType.Slice(it)
+        }
         if (!fq.startsWith(COLLECTIONS)) return null
         val name = fq.removePrefix(COLLECTIONS)
         val args = (type as IrSimpleType).arguments.map { (it as? IrTypeProjection)?.type }
         if (keyProblem(type) != null) return null
         return when {
+            isObjectList(type) && args.size==1 ->
+                GoType.Pointer(GoType.Named("rt","KList",listOf(args[0]?.let(::typeArgument) ?: GoType.Any())))
+            isAbstractCollection(type) && args.size==1 ->
+                GoType.Named("rt",name,listOf(args[0]?.let(::typeArgument) ?: GoType.Any()))
             name in SLICE_TYPES && args.size == 1 -> args[0]?.let(::map)?.let { GoType.Slice(it) }
             name == "MutableList" && args.size == 1 -> args[0]?.let(::map)?.let { GoType.Pointer(GoType.Slice(it)) }
             // a key that a Go map cannot compare is stored by hash code and equals (P-25, ADR-0043)
-            name in SET_TYPES && args.size == 1 && args[0]?.let(::isHashKey) == true -> args[0]?.let(::map)?.let { GoType.Pointer(GoType.Named("rt", "HashSet", listOf(it))) }
-            name in MAP_TYPES && args.size == 2 && args[0]?.let(::isHashKey) == true -> {
-                val k = args[0]?.let(::map) ?: return null
-                val v = args[1]?.let(::map) ?: return null
+            name in SET_TYPES && args.size == 1 && ordered.get() == true ->
+                GoType.Pointer(GoType.Named("rt", "HashSet", listOf(args[0]?.let(::typeArgument) ?: GoType.Any())))
+            name in MAP_TYPES && args.size == 2 && ordered.get() == true ->
+                GoType.Pointer(GoType.Named("rt", "HashMap", args.map { it?.let(::typeArgument) ?: GoType.Any() }))
+            name in SET_TYPES && args.size == 1 && args[0]?.let(::usesHashTable) == true -> args[0]?.let(::typeArgument)?.let { GoType.Pointer(GoType.Named("rt", "HashSet", listOf(it))) }
+            name in MAP_TYPES && args.size == 2 && args[0]?.let(::usesHashTable) == true -> {
+                val k = args[0]?.let(::typeArgument) ?: return null
+                val v = args[1]?.let(::typeArgument) ?: return null
                 GoType.Pointer(GoType.Named("rt", "HashMap", listOf(k, v)))
             }
             name in SET_TYPES && args.size == 1 -> args[0]?.let(::keyGoType)?.let { GoType.Map(it, GoType.Struct()) }
@@ -1018,7 +1323,18 @@ object TypeMapper {
         (if (isMultiFieldValueClass(c)) !valueEqualsByMethod(c) else c.declarations.filterIsInstance<IrProperty>().any { p -> p.backingField?.type?.let { isKeyPrimitive(it) } == true })
 
     /** True for a `Set` / `Map` (nullable or not) that is an `rt.HashSet` / `rt.HashMap` (P-25). */
-    fun isHashed(type: IrType): Boolean = hashedKey(type) != null
+    // The Go-facing legacy dialect can expose raw maps. The mixed Kotlin
+    // target needs insertion order and Kotlin equality for *all* map keys.
+    private val ordered = ThreadLocal<Boolean>()
+    fun usesReferenceCollections(): Boolean = ordered.get() == true
+    fun <T> withOrderedCollections(block: () -> T):T {
+        val saved=ordered.get()
+        ordered.set(true)
+        return try {block()} finally {ordered.set(saved)}
+    }
+    private fun usesHashTable(key: IrType):Boolean = ordered.get() == true || isHashKey(key)
+    fun isHashed(type: IrType): Boolean =
+        if (ordered.get() == true) isMap(type.makeNotNull()) || isSet(type.makeNotNull()) else hashedKey(type) != null
 
     /** The key type of a `Set` / `Map` (nullable or not) that is stored in an `rt.HashSet` / `rt.HashMap` (P-25), else null. */
     fun hashedKey(type: IrType): IrType? {
@@ -1027,7 +1343,7 @@ object TypeMapper {
         if (!fq.startsWith(COLLECTIONS)) return null
         val name = fq.removePrefix(COLLECTIONS)
         if (name !in MAP_TYPES && name !in SET_TYPES) return null
-        return ((t as IrSimpleType).arguments.firstOrNull() as? IrTypeProjection)?.type?.takeIf(::isHashKey)
+        return ((t as IrSimpleType).arguments.firstOrNull() as? IrTypeProjection)?.type?.takeIf(::usesHashTable)
     }
 
     /** True when [key] is a data class that is stored as its key struct in a `Map` / `Set` (P-18). */
@@ -1069,7 +1385,7 @@ object TypeMapper {
         // a data class of comparable fields is stored as its key struct (P-18, ADR-0024)
         if (MapKeys.dataKey(key) != null || MapKeys.tupleKey(key) != null) return null
         if (identityKey(key)) return null
-        if (isHashKey(key)) return null // stored by hashCode / equals (P-25)
+        if (usesHashTable(key)) return null // stored by hashCode / equals (P-25)
         val what = if (name in SET_TYPES) "set element" else "map key"
         val alternatives = "use an Int, String, Char, Boolean, enum or value class key, a data class of such fields (a key struct), or a field of the class as the key (P-18, ADR-0024)"
         val c = (key as? IrSimpleType)?.classOrNull?.takeIf { it.isBound }?.owner
@@ -1140,28 +1456,58 @@ object TypeMapper {
         return false
     }
 
-    /** Arrays are Go slices (S1-06): `Array<T>` is `[]T` (`out T` of a `vararg` too), `IntArray` is `[]int`. */
+    /** Generic arrays in the joint compiler retain identity and component type.
+     * Primitive arrays and legacy source output continue to use slices. */
+    fun isReferenceArray(type: IrType): Boolean =
+        ordered.get() == true && type.classFqName?.asString() == "kotlin.Array"
+
     private fun arrayType(type: IrType): GoType? {
-        val fq = fqName(type) ?: return null
+        val raw = arraySlice(type) ?: return null
+        if (isReferenceArray(type))
+            return GoType.Pointer(GoType.Named("rt", "KArray", listOf(raw.elem)))
+        return raw
+    }
+
+    fun arraySlice(type: IrType): GoType.Slice? {
+        val fq = type.classFqName?.asString() ?: return null
         if (!Builtins.isArrayClass(fq)) return null
-        val elem: GoType? = if (fq == "kotlin.Array") ((type as IrSimpleType).arguments.singleOrNull() as? IrTypeProjection)?.type?.let(::map)
-        else mapFq(fq.removeSuffix("Array"))
+        val elem: GoType? = if (fq == "kotlin.Array") {
+            when (val argument = (type as IrSimpleType).arguments.singleOrNull()) {
+                is IrTypeProjection -> typeArgument(argument.type)
+                is IrStarProjection -> GoType.Any().takeIf { ordered.get() == true }
+                else -> null
+            }
+        } else mapFq(fq.removeSuffix("Array"))
         return elem?.let { GoType.Slice(it) }
     }
 
     fun mapFq(fq: String): GoType? = PRIMITIVES[fq]?.let { GoType.Named(null, it) } ?: when {
+        // Unit survives as struct{} in argument positions. Function signatures omit it as a result.
+        fq == "kotlin.Unit" -> GoType.Struct()
+        fq in setOf("kotlin.collections.RandomAccess","kotlin.Enum") && ordered.get()==true -> GoType.Any()
+        fq == "kotlin.CharSequence" -> if (ordered.get()==true) GoType.Named("rt","CharSequence") else GoType.Named(null,"string")
         // S2-07: the text buffer is a `*strings.Builder`; its package is imported by the constructor template (`new(strings.Builder)`)
-        fq == "kotlin.text.StringBuilder" -> GoType.Pointer(GoType.Named("strings", "Builder"))
+        fq == "kotlin.text.StringBuilder" -> GoType.Pointer(
+            if (ordered.get() == true) GoType.Named("rt", "StringBuilder") else GoType.Named("strings", "Builder"))
         // P-333: the byte buffer is the Go `*rt.ByteBuilder` (rt/bytebuilder.go)
         fq == "kotlin.text.ByteBuilder" -> GoType.Pointer(GoType.Named("rt", "ByteBuilder"))
         // S5-05: `gokotlin.sync.WaitGroup` is the Go `*sync.WaitGroup` (its constructor template imports `sync`)
         fq == "gokotlin.sync.WaitGroup" -> GoType.Pointer(GoType.Named("sync", "WaitGroup"))
         // P-27: a `CoroutineScope` is the Go `*rt.Scope` (stdlib/src/kotlinx/coroutines/Coroutines.kt)
+        fq in CONTEXT_KEY_BASES || fq in CONTEXT_KEYS -> GoType.Pointer(GoType.Named("rt","ContextKey"))
+        fq == "kotlinx.coroutines.CoroutineName" -> GoType.Pointer(GoType.Named("rt","CoroutineName"))
+        fq == "kotlinx.coroutines.CoroutineExceptionHandler" -> GoType.Named("rt","ExceptionHandler")
+        fq == "kotlinx.coroutines.DisposableHandle" -> GoType.Named("rt","Disposable")
+        fq == "kotlinx.coroutines.Runnable" -> GoType.Named("rt","Runnable")
+        fq == "kotlin.random.Random" -> GoType.Named("rt","RandomSource")
+        fq == "kotlin.random.Random.Default" -> GoType.Pointer(GoType.Named("rt","Random"))
         fq == "kotlinx.coroutines.CoroutineScope" -> GoType.Pointer(GoType.Named("rt", "Scope"))
         // P-29: a `CoroutineContext` (a dispatcher, `NonCancellable` too) is the Go `context.Context`
+        fq == "kotlinx.coroutines.CloseableCoroutineDispatcher" -> GoType.Named("rt","CloseableDispatcher")
+        fq == "kotlinx.coroutines.NonCancellable" -> GoType.Named("rt","Job")
         fq in COROUTINE_CONTEXTS -> contextType()
-        // P-32: a `Mutex` is the Go `*sync.Mutex` (stdlib/src/kotlinx/coroutines/sync/Mutex.kt)
-        fq == "kotlinx.coroutines.sync.Mutex" -> GoType.Pointer(GoType.Named("sync", "Mutex"))
+        fq == "kotlinx.coroutines.sync.Mutex" || fq == "kotlinx.coroutines.sync.Semaphore" ->
+            GoType.Pointer(GoType.Named("rt", "PermitPool"))
         else -> null
     }
 

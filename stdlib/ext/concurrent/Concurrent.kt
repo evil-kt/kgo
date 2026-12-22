@@ -119,7 +119,7 @@ external fun ticker(period: Duration): Ticker
  * A goroutine group (`rt.Group`, ADR-0039): the semantics of errgroup for Kotlin exceptions. [go] starts a goroutine of the group, the first exception
  * (also a Go error that a call threw as a `GoError`) cancels [context] and is thrown again by the end of `group { }`.
  */
-@GoName(name = "Group", pkg = "github.com/CaspianVahagn/gokotlin/rt")
+@GoName(name = "Group", pkg = "github.com/evil-kt/kgo/rt")
 external class Group {
     /** `g.Go(func() { ... })`: a goroutine of the group; an exception that it does not catch is the failure of the group. */
     @GoName(name = "Go", recv = "pointer")
@@ -137,7 +137,7 @@ external class Group {
     fun release()
 }
 
-@GoName(name = "NewGroup", pkg = "github.com/CaspianVahagn/gokotlin/rt", results = 1)
+@GoName(name = "NewGroup", pkg = "github.com/evil-kt/kgo/rt", results = 1)
 external fun newGroup(parent: Context): Group
 
 /**

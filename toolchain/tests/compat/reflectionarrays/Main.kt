@@ -1,0 +1,52 @@
+@file:Suppress("UNCHECKED_CAST")
+import kotlin.reflect.*
+
+private fun checkClass(value: Any, type: KClass<*>) {
+    println(value::class.simpleName)
+    println(value::class.qualifiedName)
+    println(value::class == type)
+    println(type.isInstance(value))
+}
+
+fun main() {
+    val words = arrayOf("a", "b")
+    val numbers = arrayOf<Number>(1, 2.0)
+    val raw: Any = arrayOf<Any>(1, 2.0)
+    checkClass(words, Array<String>::class)
+    checkClass(numbers, Array<Number>::class)
+    checkClass(raw, Array<Any>::class)
+    checkClass(arrayOf(1), Array<Int>::class)
+    checkClass(arrayOf<Int?>(null, 1), Array<Int>::class)
+    checkClass(intArrayOf(1), IntArray::class)
+    checkClass(longArrayOf(2), LongArray::class)
+    checkClass(booleanArrayOf(true), BooleanArray::class)
+    checkClass(charArrayOf('a'), CharArray::class)
+    checkClass(byteArrayOf(127), ByteArray::class)
+    checkClass(shortArrayOf(0), ShortArray::class)
+    checkClass(floatArrayOf(0f), FloatArray::class)
+    checkClass(doubleArrayOf(1.0), DoubleArray::class)
+    checkClass(arrayOf(arrayOf(1, 2)), Array<Array<Int>>::class)
+    println(Array<String>::class == Array<Int>::class)
+    println(Array<Int>::class == IntArray::class)
+    println(Array<Number>::class == Array<Any>::class)
+    println(Array<Number>::class.isInstance(raw))
+    println(Array<Number>::class.isInstance(arrayOf(4)))
+    println(Array<Any>::class.isInstance(words))
+    println(Array<Any>::class.isInstance(intArrayOf()))
+    println(Array<Any>::class.safeCast(words) === words)
+    println(Array<String>::class.safeCast(raw) == null)
+    val writable = Array<Any>::class.cast(words)
+    writable[0] = "c"
+    println(words.joinToString())
+    println(writable::class == words::class)
+    println((raw as? Array<Number>) == null)
+    val nums: Any = numbers
+    println((nums as? Array<Number>)?.joinToString())
+    println(numbers.copyOf()::class == Array<Number>::class)
+    println((arrayOf<Any>() as Any as? Array<Number>) == null)
+    println((arrayOf<Number>() as Any as? Array<Number>) != null)
+    println(typeOf<Array<String>>().classifier == Array<String>::class)
+    println(typeOf<Array<Int>>().classifier == Array<Int>::class)
+    println(typeOf<Array<Number>>().classifier == Array<Number>::class)
+    println(typeOf<Array<Any>>().classifier == Array<Any>::class)
+}

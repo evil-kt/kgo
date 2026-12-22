@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_struct_value_to_any.kt:16:1

@@ -89,6 +89,12 @@ class GoInterfaces(private val host: ClassHost, private val selfRead: (GoExpr, g
                 1 -> body += Return(listOf(converted(call, 0), nil), at)
                 else -> { body += Assign(listOf(Ident("_t1", at)), ":=", listOf(call), at); body += Return(fields("_t1") + nil, at) }
             }
+        } else if (sig.results.size > 1 && sig.results.size == stub.results) {
+            // An ordinary Kotlin method reached structurally can already
+            // return a pair or triple in separate Go result slots.
+            val values = sig.results.indices.map { Ident("_result$it", at) }
+            body += Assign(values, ":=", listOf(call), at)
+            body += Return(values.mapIndexed { i, v -> converted(v, i) }, at)
         } else when (stub.results) {
             0 -> body += ExprStmt(call, at)
             1 -> body += Return(listOf(converted(call, 0)), at)
@@ -122,6 +128,9 @@ class GoInterfaces(private val host: ClassHost, private val selfRead: (GoExpr, g
     private fun goFrom(at: org.jetbrains.kotlin.ir.IrElement, mapped: GoType, token: String): GoType? = when (token) {
         "" -> mapped
         "bytes" -> GoType.Slice(GoType.Named(null, "byte"))
+        "byteSlices" -> GoType.Slice(GoType.Slice(GoType.Named(null,"byte")))
+        "slice" -> ((mapped as? GoType.Pointer)?.elem as? GoType.Named)?.targs?.singleOrNull()?.let { GoType.Slice(it) }
+            ?: run { host.unsupported(at, "missing Go slice element type in interface signature"); null }
         "error" -> GoType.Named(null, "error")
         "val" -> (mapped as? GoType.Pointer)?.elem ?: run { host.unsupported(at, "a Go struct passed by value that Kotlin does not hold as a pointer"); null }
         "vals" -> ((mapped as? GoType.Slice)?.elem as? GoType.Pointer)?.elem?.let { GoType.Slice(it) } ?: run { host.unsupported(at, "a list of Go structs by value that Kotlin does not hold as pointers"); null }
@@ -132,6 +141,10 @@ class GoInterfaces(private val host: ClassHost, private val selfRead: (GoExpr, g
     private fun toKotlin(v: GoExpr, token: String, kotlin: GoType, at: gokotlin.goast.SourcePos?): GoExpr? = when (token) {
         "" -> v
         "bytes" -> Call(Selector(rt(), "Int8s", at), listOf(v), pos = at)
+        "slice", "byteSlices" -> {
+            val data = if (token == "byteSlices") Call(Selector(rt(), "Int8sList",at),listOf(v),pos=at) else v
+            Call(Selector(rt(), "ReferenceArray", at), listOf(data), pos=at)
+        }
         "error" -> Call(Selector(rt(), "WrapError", at), listOf(v), pos = at)
         "val" -> Call(Selector(rt(), "Ptr", at), listOf(v), pos = at)
         "vals" -> Call(Selector(rt(), "PtrAll", at), listOf(v), pos = at)
@@ -142,6 +155,8 @@ class GoInterfaces(private val host: ClassHost, private val selfRead: (GoExpr, g
     private fun toGo(v: GoExpr, token: String, at: gokotlin.goast.SourcePos?): GoExpr = when (token) {
         "" -> v
         "bytes" -> Call(Selector(rt(), "Bytes", at), listOf(v), pos = at)
+        "slice" -> Call(Selector(v,"Values",at),pos=at)
+        "byteSlices" -> Call(Selector(rt(),"BytesList",at),listOf(Call(Selector(v,"Values",at),pos=at)),pos=at)
         "error" -> Call(Selector(rt(), "ErrorOf", at), listOf(v), pos = at)
         "val" -> Star(v, at)
         "vals" -> Call(Selector(rt(), "DerefAll", at), listOf(v), pos = at)

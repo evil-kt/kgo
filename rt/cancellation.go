@@ -32,16 +32,33 @@ func NewCancellationExceptionCause(cause Throwable) CancellationException {
 // TimeoutCancellationException is `kotlinx.coroutines.TimeoutCancellationException` (ADR-0029, P-28 declares the class, `withTimeout` of P-29 throws it).
 type TimeoutCancellationException interface {
 	CancellationException
+	CreateCopy() TimeoutCancellationException
+	TimeoutJob() Job
 	isTimeoutCancellationException()
 }
 
 // TimeoutCancellationExceptionBase is the struct of `TimeoutCancellationException`; a subclass embeds it.
-type TimeoutCancellationExceptionBase struct{ CancellationExceptionBase }
+type TimeoutCancellationExceptionBase struct {
+	CancellationExceptionBase
+	owner Job
+}
+
+func (b *TimeoutCancellationExceptionBase) TimeoutJob() Job { return b.owner }
+func NewTimeoutForJob(message string, owner Job) TimeoutCancellationException {
+	b := &TimeoutCancellationExceptionBase{owner: owner}
+	InitThrowable(&b.ThrowableBase, b, &message, nil)
+	return b
+}
 
 func (*TimeoutCancellationExceptionBase) isTimeoutCancellationException() {}
 
 // Kind is the name of the Kotlin class.
 func (*TimeoutCancellationExceptionBase) Kind() string { return "TimeoutCancellationException" }
+func (b *TimeoutCancellationExceptionBase) CreateCopy() TimeoutCancellationException {
+	copy := &TimeoutCancellationExceptionBase{owner: b.owner}
+	InitThrowable(&copy.ThrowableBase, copy, b.Message(), b)
+	return copy
+}
 
 // NewTimeoutCancellationException is `TimeoutCancellationException(message, cause)`.
 func NewTimeoutCancellationException(message *string, cause Throwable) TimeoutCancellationException {
@@ -63,9 +80,9 @@ func cancelledBy(ctx context.Context) CancellationException {
 	case CancellationException:
 		return c
 	case Throwable:
-		return NewCancellationException(Ptr("Parent job is Cancelling"), c)
+		return contextCancellation(ctx, "Parent job is Cancelling", c)
 	default:
-		return NewCancellationException(Ptr("Job was cancelled"), nil)
+		return contextCancellation(ctx, "Job was cancelled", nil)
 	}
 }
 
@@ -84,6 +101,10 @@ func isCancellation(t Throwable) bool {
 
 // AwaitCancellation is `awaitCancellation()`: it blocks until ctx is cancelled and then throws its CancellationException.
 func AwaitCancellation(ctx context.Context) {
+	if f, ok := ctx.(*Frame); ok {
+		f.pause(true)
+		return
+	}
 	<-ctx.Done()
 	panic(cancelledBy(ctx))
 }

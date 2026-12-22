@@ -6,7 +6,7 @@ import (
 	"fmt"
 	strings2 "strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line intrinsic.kt:1:1

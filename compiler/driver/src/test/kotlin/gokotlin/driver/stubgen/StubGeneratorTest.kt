@@ -914,7 +914,7 @@ class StubGeneratorTest {
             namedType("Raw", slice(basic("uint8")), methods = method("Len", results = p("", int))))
         val claims = text.substringAfter("public external class MapClaims : ").substringBefore("\n}\n")
         assertHas(claims,
-            "@gokotlin.internal.GoIntrinsic(\"`github.com/CaspianVahagn/gokotlin/rt`.Lookup(\\\$0, \\\$1)\", refTarget = \"\\\$0[\\\$1]\")\n    public operator fun get(key: String): Any?",
+            "@gokotlin.internal.GoIntrinsic(\"`github.com/evil-kt/kgo/rt`.Lookup(\\\$0, \\\$1)\", refTarget = \"\\\$0[\\\$1]\")\n    public operator fun get(key: String): Any?",
             "@gokotlin.internal.GoIntrinsic(\"\\\$2\", into = \"\\\$0[\\\$1]\")\n    public operator fun set(key: String, value: Any?)",
             "public operator fun contains(key: String): Boolean", "public fun containsKey(key: String): Boolean",
             "@gokotlin.internal.GoIntrinsic(\"delete(\\\$0, \\\$1)\", statement = true)\n    public fun remove(key: String)",

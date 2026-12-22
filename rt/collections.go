@@ -151,6 +151,9 @@ func collectionHash(rv reflect.Value) int {
 // isNilCollection reports whether v is a nil slice or a nil map: Kotlin's `null` of a nullable collection (`List<T>?`, `Map<K, V>?`, ADR-0019).
 // Every collection the program makes is non-nil (`[]T{}`, `map[K]V{}`), so a nil one is a null.
 func isNilCollection(v any) bool {
+	if _, ok := v.(sliceArgument); ok {
+		return false
+	}
 	if v == nil {
 		return false
 	}
@@ -308,4 +311,14 @@ func LastIndex[S ~[]E, E comparable](xs S, x E) int {
 		}
 	}
 	return -1
+}
+
+// CollectionText sees a statically typed Kotlin collection. []uint8 here is
+// a List<UByte>; only an erased ByteArray crossing the Go ABI is reinterpreted
+// as signed bytes by collectionOf.
+func CollectionText(value any) string {
+	if xs, ok := value.([]uint8); ok {
+		return collectionString(reflect.ValueOf(xs))
+	}
+	return ToString(value)
 }

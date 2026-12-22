@@ -1,6 +1,5 @@
 package gokotlin.frontend
 
-import org.jetbrains.kotlin.fir.pipeline.wasInlined
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrProperty
@@ -52,7 +51,7 @@ internal object ConstReferences {
             if (expression.type.classOrNull?.owner?.isAnnotationClass == true) expression else super.visitConstructorCall(expression)
 
         override fun visitConst(expression: IrConst): IrExpression {
-            if (expression.wasInlined != true || expression.startOffset < 0 || expression.endOffset > text.length || expression.startOffset >= expression.endOffset) return expression
+            if (expression.wasInlinedByFrontend != true || expression.startOffset < 0 || expression.endOffset > text.length || expression.startOffset >= expression.endOffset) return expression
             val name = text.substring(expression.startOffset, expression.endOffset).trim()
             if (!NAME.matches(name)) return expression
             val p = consts[name]?.singleOrNull() ?: return expression

@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"github.com/CaspianVahagn/gokotlin/bind/internal/api"
+	"github.com/evil-kt/kgo/bind/internal/api"
 )
 
 func main() {

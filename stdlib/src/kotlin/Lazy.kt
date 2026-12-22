@@ -11,6 +11,10 @@ import gokotlin.internal.GoIntrinsic
 public interface Lazy<out T> {
     @get:GoIntrinsic("\$0.Get()")
     val value: T
+    @GoIntrinsic("\$0.IsInitialized()")
+    public fun isInitialized():Boolean
+    @GoIntrinsic("\$0.String()")
+    override fun toString():String
 }
 
 /**
@@ -20,15 +24,20 @@ public interface Lazy<out T> {
 public enum class LazyThreadSafetyMode { SYNCHRONIZED, PUBLICATION, NONE }
 
 /** `lazy(initializer)`: a Lazy whose value is the result of [initializer], computed by the first read. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewLazy(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewLazy(\$0)")
 public fun <T> lazy(initializer: () -> T): Lazy<T>
 
-/** `lazy(NONE, init)` makes the unlocked Lazy (rt.NewLazyUnsynchronized); the other modes make the locked one, as `lazy(init)` does (PUBLICATION is stronger). */
-public inline fun <T> lazy(mode: LazyThreadSafetyMode, noinline initializer: () -> T): Lazy<T> =
-    if (mode == LazyThreadSafetyMode.NONE) lazyUnsynchronized(initializer) else lazy(initializer)
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewLazyMode[\$T0](\$0,\$1)")
+public fun <T> lazy(mode: LazyThreadSafetyMode, initializer: () -> T): Lazy<T>
+
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.LazyOf[\$T0](\$0)")
+public fun <T> lazyOf(value:T): Lazy<T>
+
+@Deprecated("Synchronization on Any? is only supported on the JVM.",level=DeprecationLevel.ERROR)
+public inline fun <T> lazy(lock:Any?,noinline initializer:()->T):Lazy<T> = lazy(initializer)
 
 /** The unlocked Lazy of `lazy(NONE, init)`: the one call of the inline `lazy` above (rt.NewLazyUnsynchronized, S3-24). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewLazyUnsynchronized(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewLazyUnsynchronized(\$0)")
 public fun <T> lazyUnsynchronized(initializer: () -> T): Lazy<T>
 
 /**

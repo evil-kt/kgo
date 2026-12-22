@@ -3,6 +3,7 @@ package gokotlin.backend
 import gokotlin.backend.lower.simpleRange
 import gokotlin.backend.lower.InlinedPointers
 import gokotlin.backend.lower.PointerEscapes
+import gokotlin.backend.codegen.ChannelMethods
 import gokotlin.backend.codegen.EmptyVarargs
 import gokotlin.backend.codegen.GoNilReads
 import gokotlin.backend.codegen.GuaranteedCasts
@@ -18,6 +19,8 @@ import gokotlin.backend.codegen.Expansion
 import gokotlin.backend.codegen.QualifiedName
 import gokotlin.backend.codegen.GoArgs
 import gokotlin.backend.codegen.GoCalls
+import gokotlin.backend.codegen.GoSlices
+import gokotlin.backend.codegen.GoSliceSlots
 import gokotlin.backend.codegen.GoNaming
 import gokotlin.backend.codegen.PackageMap
 import gokotlin.backend.codegen.GoStub
@@ -25,9 +28,14 @@ import gokotlin.backend.codegen.GoImplements
 import gokotlin.backend.codegen.IntrinsicCodegen
 import gokotlin.backend.codegen.IntrinsicException
 import gokotlin.backend.codegen.IntrinsicHoles
+import gokotlin.backend.codegen.IterationAdapters
 import gokotlin.backend.codegen.IntrinsicSpec
 import gokotlin.backend.codegen.GoNameRules
 import gokotlin.backend.codegen.HashedCollections
+import gokotlin.backend.codegen.ListIntrinsics
+import gokotlin.backend.codegen.SequenceIntrinsics
+import gokotlin.backend.codegen.CollectionBases
+import gokotlin.backend.codegen.CovariantClasses
 import gokotlin.backend.codegen.MapKeys
 import gokotlin.backend.codegen.MutableLists
 import gokotlin.backend.codegen.ZeroValues
@@ -38,6 +46,7 @@ import gokotlin.backend.codegen.GoTyping
 import gokotlin.backend.codegen.Labels
 import gokotlin.backend.codegen.OpResult
 import gokotlin.backend.codegen.Operand
+import gokotlin.backend.codegen.KotlinGoPrimitives
 import gokotlin.backend.codegen.Operators
 import gokotlin.backend.codegen.Templates
 import gokotlin.backend.codegen.StdlibMembers
@@ -120,6 +129,9 @@ class IrToGo(
     private val exportCheck: Boolean = false,
     /** The KDoc of the declarations and the written form of the constants (P-247). */
     private val sourceForms: gokotlin.frontend.SourceForms = gokotlin.frontend.SourceForms.NONE,
+    /** Use Kotlin/Go property, object and primitive semantics in the joint compiler. */
+    private val kotlinGo: Boolean = false,
+    private val sourceTypes: Map<IrClass,IrType> = emptyMap(),
 ) {
     /** Q56: a declaration that got `Foo_2` because `Foo` was taken is reported as a warning at its position (the build goes on). */
     private fun reportRenames(names: GoNaming, users: Set<IrFile>) {
@@ -164,24 +176,48 @@ class IrToGo(
     val embeds: List<EmbedUse> get() = embedUses
     private val embedUses = ArrayList<EmbedUse>()
 
+    /** Package names already allocated by GoNaming, including unreferenced declarations. */
+    var packageNames: Set<String> = emptySet()
+        private set
+
     /** What `gokt api-dump` marks `// internal` / `// protected` (P-43), known after [generate]. */
     var apiMarks: List<GoNaming.ApiMark> = emptyList()
         private set
 
     /** One [GoFile] per user [IrFile], in the given order. */
-    fun generate(userFiles: List<IrFile>): List<GoFile> {
-        val users = userFiles.toSet()
-        val keyClasses = MapKeys.scan(userFiles)
+    private var dynamicClasses=false
+    fun generate(userFiles: List<IrFile>, libraryHeaders: List<IrFile> = emptyList()): List<GoFile> {
+        // Index linked declarations for qualification and class layout. Only
+        // this module owns bodies and emits Go units for the current build.
+        val linked = if (libraryHeaders.isEmpty()) userFiles else userFiles + libraryHeaders
+        if (kotlinGo) {
+            val scan=object : IrVisitorVoid() {
+                override fun visitElement(element:IrElement) {
+                    // Failed explicit casts also need the dynamic Kotlin classifier.
+                    if (element is IrGetClass ||
+                        element is IrTypeOperatorCall && element.operator == IrTypeOperator.CAST
+                    ) dynamicClasses = true
+                    if (!dynamicClasses) element.acceptChildren(this,null)
+                }
+            }
+            for (f in userFiles) f.accept(scan,null)
+        }
+        val users = linked.toSet()
+        val keyClasses = MapKeys.scan(linked)
         // P-138: a chain's last local was named after the `val` that holds it (ExpressionToStatementLowering); a boxed list cannot be that `val` (a `*[]T` is dereferenced to the slice), so it keeps its own name
         val lists = MutableLists(userFiles)
         HoistedNames.restoreUnless(userFiles) { r -> !TypeMapper.isMutableList(r.type) || lists.isPrivate(r.symbol) }
-        val names = GoNaming(userFiles, packages, goQualifiers(userFiles), keyClasses, userFiles.filter { isTestFile(it) }.toSet(), exportCheck, goQualifiers(userFiles.filter { !isTestFile(it) }))
+        val names = GoNaming(linked, packages, goQualifiers(linked), keyClasses, linked.filter { isTestFile(it) }.toSet(), exportCheck, goQualifiers(linked.filter { !isTestFile(it) }), referenceProperties = kotlinGo, separateTemporaries = kotlinGo)
         val referenced = referencedInline(userFiles)
-        reportRenames(names, users)
+        reportRenames(names, userFiles.toSet())
+        packageNames = names.packageLevelNames
         apiMarks = names.apiMarks()
         // the mapping of a class type needs the Go name of the class
-        return TypeMapper.withClassNames(names::type, names::typeParam, names::keyType) {
-            val erased = ErasedClasses.scan(userFiles)
+        return TypeMapper.withClassNames({ cls ->
+            if (kotlinGo && cls.isCompanion && !TypeMapper.isContextKey(cls)) names.companionType(cls)
+            else names.type(cls)
+        }, names::typeParam, names::keyType) {
+            val erased = ErasedClasses.scan(linked)
             val goNil = GoNilReads(userFiles)
             userFiles.map { file -> generateFile(file, names) { FileGen(file, users, names, referenced, lists, erased, keyClasses, goNil) } }
         }
@@ -304,8 +340,11 @@ class IrToGo(
         private val reportedLocalClasses = HashSet<LocalClassUses.Key>()
         private val localClassUses = HashMap<LocalClassUses.Key, MutableList<GoktDiagnostic>>() // lookups only
         private val imports = ImportRegistry(names.packageNamesFor(file))
-        private val classes = ClassCodegen(this, names).also { it.erasedClasses = erased; it.keyClasses = keys }
-        private val goCalls = GoCalls(this)
+        private val reflection=gokotlin.backend.codegen.ReflectionTokens(imports,sourceTypes)
+        private val classes = ClassCodegen(this, names, sourceTypes).also { it.dynamicClasses=dynamicClasses; it.erasedClasses = erased; it.keyClasses = keys }
+        private val structural = gokotlin.backend.codegen.StructuralAdapters(this, file, names)
+        private val goCalls = GoCalls(this, structural::argument)
+        private val goSlices = GoSlices(this, ::widenObjectList)
         private val generics = Generics(this, names)
         private var currentFn: IrFunction? = null // the function whose Go body is being generated (a lambda inside a function: the lambda)
         /** Innermost last: the loops and Go `switch`es a plain `break` could mean (a plain `continue` means the innermost loop). */
@@ -358,7 +397,14 @@ class IrToGo(
                 unitStarts += decls.size
                 when (d) {
                     // a body-less function is an intrinsic (S2-06, nothing to emit) or reported where it is called
-                    is IrSimpleFunction -> if (d.body != null && (!d.isInline || d.symbol in referencedInline)) function(d)?.let { decls += it; throwsWrapper(d)?.let { w -> decls += w } }
+                    is IrSimpleFunction -> if (d.body != null && (!d.isInline || d.symbol in referencedInline)) function(d)?.let { body ->
+                        decls += body
+                        val wrapper = throwsWrapper(d)
+                        if (wrapper != null) decls += wrapper
+                        names.boundaryExport(d)?.let { api ->
+                            decls += gokotlin.backend.codegen.ArrayBoundary.bridge(d,wrapper ?: body,api,imports.use(Templates.RT)).copy(traceBridge = true)
+                        }
+                    }
                     is IrProperty -> property(d, decls)
                     is IrClass -> { embedInClass(d); classes.declare(d, decls) }
                     // a `typealias` is plain substitution (P-129, Q287): the IR types are already expanded, the Go has no declaration for it
@@ -366,6 +412,7 @@ class IrToGo(
                     else -> unsupported(d, "declaration ${d.javaClass.simpleName.removePrefix("Ir").removeSuffix("Impl")}")
                 }
             }
+            decls += structural.declarations
             // P-348: the box of an `rt.Opt[X]` read goes where the use reads the Opt itself (before the imports: a rewrite may drop the last use of rt)
             if (optPtrs.isNotEmpty()) OptReads.decls(decls, optPtrs, imports.use(Templates.RT)).let { decls.clear(); decls.addAll(it) }
             // a Go package that a type was mapped to and nothing wrote (S5-07) is not imported
@@ -533,7 +580,7 @@ class IrToGo(
          */
         private fun property(p: IrProperty, decls: MutableList<GoDecl>) {
             // `val x by lazy` (S3-24): the backing field holds the Lazy, a package variable of the property's name; its getter reads the value (DelegationLowering)
-            if (p.isDelegated && p.backingField?.let { TypeMapper.isLazy(it.type) } != true) {
+            if (!kotlinGo && p.isDelegated && p.backingField?.let { TypeMapper.isLazy(it.type) } != true) {
                 unsupported(p, "delegated property ${p.name} by something other than lazy (S3-16, S3-24: only `by lazy`)"); return
             }
             // an extension property has no backing field: its accessors are functions with the receiver first (S3-10)
@@ -552,6 +599,9 @@ class IrToGo(
             val initExpr = field.initializer?.expression ?: run { unsupported(p, "property ${p.name} without an initializer"); return }
             // P-348: `var cached: Segment? = null` is the zero `rt.Opt[Segment]`
             if (optDecl(field) && initExpr is IrConst && initExpr.value == null) { decls += VarDecl(name, type, pos = pos(p), doc = doc(p)); return }
+            // A package initializer may itself contain a lambda with
+            // inlined loops. Its reads belong to this initializer.
+            if (kotlinGo) reads = readsOf(initExpr)
             val folded = if (initExpr is IrBlock && initExpr.origin == GoktOrigins.INIT_FUNC) initFunc(initExpr) else exprInto(initExpr, field)
             if (folded == null) return
             // P-247: a `const val` as written (`1 << 10`), when Go gives that the value of the constant
@@ -698,7 +748,7 @@ class IrToGo(
             // a `@Throws` function: this is the unexported panicking body, the exported name is its wrapper (P-39)
             val name = names.throwsBody(f)?.let { ident(f, it) } ?: topLevel(f, f)
             val body = f.body
-            if (f.parameters.any { it.kind == IrParameterKind.ExtensionReceiver && (it.type as? IrSimpleType)?.classifier?.owner.let { c -> c is IrClass && c.isCompanion } }) {
+            if (f.parameters.any { it.kind == IrParameterKind.ExtensionReceiver && (it.type as? IrSimpleType)?.classifier?.owner.let { c -> c is IrClass && c.isCompanion && !kotlinGo } }) {
                 unsupported(f, "extension function ${f.name} on a companion object (S3-03 follow-up)"); return null
             }
             if (f.dispatchReceiverParameter != null) {
@@ -736,7 +786,7 @@ class IrToGo(
             val sig = signature(f)
             val at = pos(f)
             val tps = if (f.typeParameters.isEmpty()) emptyList() else generics.typeParams(f, f) ?: return null
-            return FuncDecl(null, name, tparams = tps, sig = GoThrows.signature(sig), body = GoThrows.wrapperBody(imports.use(Templates.RT), Ident(body, at), sig, at, f.isSuspend, tps.map { GoType.Named(null, it.name) }), pos = at, doc = doc(f))
+            return FuncDecl(null, name, tparams = tps, sig = GoThrows.signature(sig), body = GoThrows.wrapperBody(imports.use(Templates.RT), Ident(body, at), sig, at, f.isSuspend, tps.map { GoType.Named(null, it.name) }), pos = at, doc = doc(f), traceBridge = true)
         }
 
         /**
@@ -787,28 +837,31 @@ class IrToGo(
             if (p.symbol !in reads) return emptyList()
             val at = pos(f)
             val os = imports.use("os")
-            return listOf(Assign(listOf(Ident(local(p, p) ?: p.name.asString(), at)), ":=", listOf(Slice(Selector(Ident(os, at), "Args", at), lo = BasicLit.int(1L, at), pos = at)), at))
+            val args = Slice(Selector(Ident(os, at), "Args", at), lo = BasicLit.int(1L, at), pos = at)
+            return listOf(Assign(listOf(Ident(local(p,p) ?: p.name.asString(),at)), ":=",
+                listOf(arrayReference(p.type,args,at)),at))
         }
 
         /** The Go signature of [f] without its receiver; [results] replaces the result list (a constructor returns the new object). */
         override fun signature(f: IrFunction, results: List<Param>?): Signature {
-            // the extension receiver is the first Go parameter (S3-10); a dispatch receiver is the method's receiver, not a parameter
-            val regular = f.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.ExtensionReceiver }
+            // Keep context parameters, the extension receiver and ordinary arguments in FIR order.
+            val regular = f.parameters.filter { it.kind != IrParameterKind.DispatchReceiver }
             // a Go variadic is the last parameter; `vararg x: T` is `x ...T` (the body sees the slice `[]T`)
             val variadic = regular.lastOrNull()?.varargElementType != null
-            if (regular.dropLast(1).any { it.varargElementType != null }) unsupported(f, "vararg parameter that is not the last one of ${f.name} (a Go variadic parameter is last; S1-06)")
+            if (!kotlinGo && regular.dropLast(1).any { it.varargElementType != null }) unsupported(f, "vararg parameter that is not the last one of ${f.name} (a Go variadic parameter is last; S1-06)")
             val params = regular.map { p ->
                 // `{ _, y -> }`: the IR names the unused parameter `<anonymous parameter 0>` or `<unused var>`
-                val n = if (p.name.asString().let { it.startsWith("<anonymous parameter") || it == "<unused var>" }) "_" else if (p.name.asString() == "<set-?>") "v" else local(p, p) ?: "_"
+                val n = if (p.name.asString().let { it.startsWith("<anonymous parameter") || it == "<unused var>" }) "_" else if (!kotlinGo && p.name.asString() == "<set-?>") "v" else local(p, p) ?: "_"
                 val elem = p.varargElementType
                 // P-348: a `Segment?` parameter is `rt.Opt[Segment]` ([declType])
-                Param(n, (if (elem != null && p === regular.last()) goType(p, elem) else declType(p, p)) ?: GoType.Any())
+                val name = if (elem != null && p === regular.last() && TypeMapper.isReferenceArray(p.type)) arrayVarargName(p) else n
+                Param(name, (if (elem != null && p === regular.last()) goType(p, elem) else declType(p, p)) ?: GoType.Any())
             }
             // P-349: a `Pair` / `Triple` result of a function whose root declares one is the Go results of its components ([PairResults])
             val out = results ?: if (TypeMapper.isNoResult(f.returnType)) emptyList() else pairResultParams(f) ?: listOf(Param(null, declType(f, f) ?: GoType.Any()))
             // a suspend function, method or lambda has the context first (ADR-0029, P-27); it is the `ctx` that calls inside the body pass on
             if (f is IrSimpleFunction && f.isSuspend) {
-                if (f.isOperator) unsupported(f, "suspend operator function ${f.name} (a suspend `operator` has no Go form: the `for`, `in`, indexing and delegate conventions call it without a context; make it a plain `suspend fun`, P-27)")
+                if (!kotlinGo && f.isOperator) unsupported(f, "suspend operator function ${f.name} (a suspend `operator` has no Go form: the `for`, `in`, indexing and delegate conventions call it without a context; make it a plain `suspend fun`, P-27)")
                 return Signature(listOf(Param(GoNameRules.CTX, TypeMapper.contextType())) + params, out, variadic)
             }
             return Signature(params, out, variadic)
@@ -824,15 +877,31 @@ class IrToGo(
         private fun pairGoTypes(at: IrElement, types: List<IrType>): List<GoType>? =
             types.map { t -> TypeMapper.typeArgument(t)?.also { if (TypeMapper.usesRt(it)) imports.use(Templates.RT) } ?: goType(at, t) ?: return null }
 
+        private val arrayVarargs = mutableMapOf<IrValueParameter,String>()
+        private fun arrayVarargName(p: IrValueParameter) = arrayVarargs.getOrPut(p) {
+            val base = "__kgoVarargs"
+            val used = (p.parent as? IrFunction)?.let { owner -> owner.body?.let { localNamesOf(owner,it) } }.orEmpty()
+            generateSequence(base) { it + "_" }.first { it !in used }
+        }
+
         override fun varargEntry(f: IrFunction): List<GoStmt> {
             val out = ArrayList<GoStmt>()
             // P-346 (Q799): a parameter that Go may hand over as nil (a lambda or referenced function as a Go func value, a method of a Go interface)
             for (p in f.parameters) if (goNil.needsEntry(f, p)) {
                 val name = local(p, p) ?: continue
                 val type = goType(p, p.type) ?: continue
-                out += nilToEmpty(name, type, pos(p))
+                out += nilToEmpty(name, type, pos(p), p.type)
             }
             val p = f.parameters.lastOrNull { it.kind == IrParameterKind.Regular }?.takeIf { it.varargElementType != null } ?: return out
+            if (TypeMapper.isReferenceArray(p.type)) {
+                if (p.symbol in reads) {
+                    val name = local(p,p) ?: return out
+                    val incoming = Ident(arrayVarargName(p),pos(p))
+                    val array = Call(Selector(Ident(imports.use(Templates.RT)),"VarargArray"), listOf(incoming) + arrayTag(p.type,pos(p)),pos=pos(p))
+                    out += Assign(listOf(Ident(name,pos(p))),":=",listOf(array),pos(p))
+                }
+                return out
+            }
             if (!EmptyVarargs.mayShowNil(f, p)) return out
             val name = local(p, p) ?: return out
             val elem = goType(p, p.varargElementType!!) ?: return out
@@ -841,8 +910,12 @@ class IrToGo(
         }
 
         /** `if name == nil { name = T{} }`: the empty slice or map of the slice or map type [type] for a nil one (P-325, P-346; an empty slice does not allocate). */
-        private fun nilToEmpty(name: String, type: GoType, at: SourcePos?): GoStmt {
-            val set = Assign(listOf(Ident(name, at)), "=", listOf(CompositeLit(type, emptyList(), at)), at)
+        private fun nilToEmpty(name: String, type: GoType, at: SourcePos?, projected: IrType? = null): GoStmt {
+            val empty = if (projected != null && type !is GoType.Slice && type !is GoType.Map) {
+                val helper = Selector(Ident(imports.use(Templates.RT)), GoNilReads.emptyHelper(projected), at)
+                Call(helper, listOf(Ident(name, at)), pos = at)
+            } else CompositeLit(type, emptyList(), at)
+            val set = Assign(listOf(Ident(name, at)), "=", listOf(empty), at)
             return If(cond = Binary("==", Ident(name, at), Ident("nil", at), at), then = Block(listOf(set), at), pos = at)
         }
 
@@ -919,7 +992,7 @@ class IrToGo(
 
         /** P-246: the tail `try` of [f] ([TryShapes.tail]), asked once per function. */
         private fun tailOf(f: IrFunction, body: IrBlockBody): TryShapes.Tail? =
-            tails.getOrPut(f) { java.util.Optional.ofNullable(shapes.tail(f, body, hasResult = !hasNoResult(f))) }.orElse(null)
+            if (kotlinGo && f is IrSimpleFunction && f.isSuspend) null else tails.getOrPut(f) { java.util.Optional.ofNullable(shapes.tail(f, body, hasResult = !hasNoResult(f))) }.orElse(null)
 
         /**
          * P-246: the signature of the Go function of [f]'s body: the result is named when the tail `try` of the body has a catch handler that sets it
@@ -1376,7 +1449,7 @@ class IrToGo(
                 }
                 override fun visitCall(expression: IrCall) {
                     // P-302: `x::class.simpleName` is a constant: Go sees no use of `x`, so `_ = x` follows its declaration
-                    if (expression.symbol.owner.name.asString() == "<get-simpleName>" && (expression.arguments.getOrNull(0) as? IrGetClass)?.argument is IrGetValue) return
+                    if (!kotlinGo && expression.symbol.owner.name.asString() == "<get-simpleName>" && (expression.arguments.getOrNull(0) as? IrGetClass)?.argument is IrGetValue) return
                     found(expression.symbol); super.visitCall(expression)
                 }
                 // P-138 (Q215): the test of an `if` that only appends the empty string is dropped (the separator of `joinToString("")`): its reads are no uses in Go
@@ -1441,35 +1514,47 @@ class IrToGo(
          */
         private fun funcLit(f: IrSimpleFunction): FuncLit? {
             if (f.typeParameters.isNotEmpty()) { unsupported(f, "generic lambda or local function (S3-13: a Go function literal cannot have type parameters, declare a top-level function; ADR-0003)"); return null }
-            // a receiver is the first parameter of the Go function (`func(this *Html)`, S3-15); a context parameter has no Go form yet
-            if (f.parameters.any { it.kind != IrParameterKind.Regular && it.kind != IrParameterKind.ExtensionReceiver }) { unsupported(f, "lambda with a context parameter (S3-15 follow-up: context receivers)"); return null }
+            // A context parameter is supplied by FIR at the call site, like
+            // an extension receiver. Neither needs an ambient Go variable.
+            if (f.parameters.any { it.kind == IrParameterKind.DispatchReceiver }) {
+                unsupported(f,"lambda with a dispatch receiver")
+                return null
+            }
             val body = f.body as? IrBlockBody ?: run { unsupported(f, "local function ${f.name} without a block body"); return null }
             return FuncLit(bodySignature(f, signature(f)), functionBody0(f, body), pos(f))
         }
 
-        /** `name := func(...) {...}`; a function that calls itself is declared first (`var name func(...)`), then assigned. */
+        private val declaredLocals = mutableSetOf<IrSimpleFunction>()
+
+        /** A group of specialized local functions can be mutually recursive.
+         * Declare every referenced sibling before the first closure using it.
+         * The closures themselves are still constructed in lexical order. */
         private fun localFunction(f: IrSimpleFunction, out: MutableList<GoStmt>) {
             val name = local(f, f) ?: return
-            val lit = funcLit(f) ?: return
             val p = pos(f)
-            if (callsItself(f)) {
-                out += VarStmt(name, GoType.Func(lit.sig), null, p)
-                out += Assign(listOf(Ident(name)), "=", listOf(lit), p)
-            } else {
-                out += Assign(listOf(Ident(name)), ":=", listOf(lit), p)
+            fun reference(target: IrSimpleFunction) {
+                if (target !== f && (!kotlinGo || target.parent !== f.parent ||
+                        target.visibility != DescriptorVisibilities.LOCAL || target.name.isSpecial)) return
+                if (!declaredLocals.add(target)) return
+                val id = local(f, target) ?: return
+                out += VarStmt(id, GoType.Func(signature(target)), null, p)
             }
+            f.body?.acceptChildren(object : IrVisitorVoid() {
+                override fun visitElement(element: IrElement) { element.acceptChildren(this, null) }
+                override fun visitCall(expression: IrCall) {
+                    if (expression.symbol.isBound) reference(expression.symbol.owner)
+                    super.visitCall(expression)
+                }
+                override fun visitFunctionReference(expression: IrFunctionReference) {
+                    if (expression.symbol.isBound) (expression.symbol.owner as? IrSimpleFunction)?.let(::reference)
+                    super.visitFunctionReference(expression)
+                }
+            }, null)
+            val define = declaredLocals.add(f)
+            val lit = funcLit(f) ?: return
+            out += Assign(listOf(Ident(name)), if (define) ":=" else "=", listOf(lit), p)
             // Go rejects an unused local, Kotlin only warns (S1-11)
             if (f.symbol !in reads) out += Assign(listOf(Ident("_")), "=", listOf(Ident(name)), p)
-        }
-
-        private fun callsItself(f: IrSimpleFunction): Boolean {
-            var found = false
-            f.body?.acceptChildren(object : IrVisitorVoid() {
-                override fun visitElement(element: IrElement) { if (!found) element.acceptChildren(this, null) }
-                override fun visitCall(expression: IrCall) { if (expression.symbol == f.symbol) found = true else super.visitCall(expression) }
-                override fun visitFunctionReference(expression: IrFunctionReference) { if (expression.symbol == f.symbol) found = true else super.visitFunctionReference(expression) }
-            }, null)
-            return found
         }
 
         /**
@@ -1479,7 +1564,7 @@ class IrToGo(
         private fun adaptedReference(b: IrBlock): GoExpr? {
             val adapter = b.statements.firstOrNull() as? IrSimpleFunction
             if (adapter == null || b.statements.size != 2) { unsupported(b, describe(b)); return null }
-            if (adapter.isSuspend) { unsuspendedReference(b, ""); return null }
+            if (adapter.isSuspend && !kotlinGo) { unsuspendedReference(b, ""); return null }
             return funcLit(adapter)
         }
 
@@ -1487,9 +1572,63 @@ class IrToGo(
             unsupported(at, "callable reference to a suspend function${if (name.isEmpty()) "" else " ($name)"} (a suspend function value is `func(ctx, ...)`; call it in a suspend lambda instead: `{ f(it) }`, P-27)")
 
         /** `::f` of a top-level or local function is the Go function value itself; bound and member references are S3. */
+        private fun richReference(e: IrRichFunctionReference): GoExpr? {
+            val p=pos(e)
+            val invoke=funcLit(e.invokeFunction) ?: return null
+            if (e.boundValues.isEmpty()) return invoke
+            // K2 places the captured arguments before the free parameters.
+            // Capture them in the outer call once, before any invocation.
+            val start=if(e.invokeFunction.isSuspend) 1 else 0
+            val end=start+e.boundValues.size
+            if(end>invoke.sig.params.size) { unsupported(e,"bound reference has no receiver slot");return null }
+            val bound=invoke.sig.params.subList(start,end)
+            val free=invoke.sig.copy(params=invoke.sig.params.take(start)+invoke.sig.params.drop(end))
+            val nested=invoke.copy(sig=free)
+            val capture=FuncLit(Signature(bound,listOf(Param(null,GoType.Func(free)))),
+                Block(listOf(Return(listOf(nested),p)),p),p)
+            return Call(capture,e.boundValues.map { expr(it) ?: return null },pos=p)
+        }
+
+        private fun propertyReference(e: IrRichPropertyReference):GoExpr? {
+            val p=pos(e)
+            val name=(e.reflectionTargetSymbol?.owner as? IrDeclarationWithName)?.name?.asString()
+                ?: e.getterFunction.name.asString()
+            val rt=Ident(imports.use(Templates.RT),p)
+            val label=BasicLit.string(name,p)
+            if (e.origin == IrStatementOrigin.PROPERTY_REFERENCE_FOR_DELEGATE) {
+                return Call(Selector(rt,"PropertyName",p), listOf(label),pos=p)
+            }
+            val target=TypeMapper.map(e.type) as? GoType.Pointer ?: run {
+                unsupported(e,"property reference of ${TypeMapper.describe(e.type)}");return null
+            }
+            val t=target.elem as? GoType.Named ?: return null
+            val count=e.boundValues.size
+            val getter=funcLit(e.getterFunction)?:return null
+            val setter=e.setterFunction?.let {funcLit(it) ?: return null}
+            val bindings=getter.sig.params.take(count)
+            // Keep the receiver evaluation outside both accessor closures.
+            // The adapter parameters are fresh symbols in each K2 body.
+            fun bind(accessor:FuncLit):GoExpr {
+                if (count==0) return accessor
+                val required=accessor.sig.params.take(count)
+                val init=required.zip(bindings).mapNotNull { (formal,actual) ->
+                    if (formal.name==actual.name || formal.name=="_" || formal.name==null) null
+                    else Assign(listOf(Ident(formal.name)),":=",listOf(Ident(actual.name!!)),p)
+                }
+                return accessor.copy(sig=accessor.sig.copy(params=accessor.sig.params.drop(count)),
+                    body=accessor.body.copy(stmts=init+accessor.body.stmts))
+            }
+            val make=Call(Selector(rt,"New"+t.name,p), listOf(label,bind(getter),setter?.let(::bind)?:Ident("nil",p)),
+                targs=t.targs,pos=p)
+            if(count==0)return make
+            val capture=FuncLit(Signature(bindings,listOf(Param(null,target))),
+                Block(listOf(Return(listOf(make),p)),p),p)
+            return Call(capture,e.boundValues.map{expr(it)?:return null},pos=p)
+        }
+
         private fun functionReference(e: IrFunctionReference): GoExpr? {
             val target = e.symbol.owner as? IrSimpleFunction
-            if (target?.isSuspend == true || FuncTypes.isSuspendReference(e.type)) { unsuspendedReference(e, target?.name?.asString() ?: "a suspend function"); return null }
+            if (!kotlinGo && (target?.isSuspend == true || FuncTypes.isSuspendReference(e.type))) { unsuspendedReference(e, target?.name?.asString() ?: "a suspend function"); return null }
             if (target != null && classes.isMember(target)) return classes.memberReference(e, target)
             val ok = target != null && e.arguments.all { it == null } && when (Builtins.classify(target, 0)) {
                 CalleeKind.UserFunction -> target.fileOrNull in userFiles
@@ -1514,7 +1653,7 @@ class IrToGo(
          * an unbound `Finder::find`) takes the receiver first: `func(r Finder, p0 int) *Segment { return Finder.Find(r, p0).Ptr() }`.
          */
         override fun optAdapter(target: IrFunction, fn: GoExpr, at: IrElement, receiver: GoType?): GoExpr? {
-            val params = target.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.ExtensionReceiver }
+            val params = target.parameters.filter { it.kind != IrParameterKind.DispatchReceiver }
             // P-349: a function with pair results is called by an adapter that makes the pair of the function type (`rt.MakePair(f(p0))`)
             val pairs = PairResults.of(target)?.takeIf { target is IrSimpleFunction && !goCalls.handles(target) }
             if (params.none { TypeMapper.optParam(it) } && !TypeMapper.optReturn(target) && pairs == null) return fn
@@ -1639,7 +1778,7 @@ class IrToGo(
                 is IrWhen -> whenStmt(e)?.let { out += foldSwitchSubject(it, e, out) }
                 is IrWhileLoop -> (when (e.origin) {
                     GoktOrigins.RANGE_FOR, GoktOrigins.RANGE_FOR_GUARDED -> rangeFor(e)
-                    GoktOrigins.RANGE_VALUE, GoktOrigins.RANGE_KEY, GoktOrigins.RANGE_PAIR -> rangeOver(e)
+                    GoktOrigins.RANGE_VALUE, GoktOrigins.RANGE_ENTRY, GoktOrigins.RANGE_KEY, GoktOrigins.RANGE_PAIR -> rangeOver(e)
                     else -> whileLoop(e)
                 })?.let { out += it }
                 is IrDoWhileLoop -> doWhileLoop(e)?.let { out += it }
@@ -1668,6 +1807,15 @@ class IrToGo(
                 }
                 // `Broken()` as a statement (P-130, Q217): the constructor may run code, `_ = NewBroken()` (the Go call, kept for its effect)
                 is IrConstructorCall -> expr(e)?.let { v -> discarded(v, pos(e))?.let { out += it } }
+                is IrRichPropertyReference -> {
+                    dropped = true
+                    for (arg in e.boundValues) expr(arg)?.let { value -> discarded(value,pos(e))?.let { out+=it } }
+                }
+                is IrRichFunctionReference -> {
+                    dropped = true
+                    // Unused references still evaluate bound receivers once.
+                    for (arg in e.boundValues) expr(arg)?.let { value -> discarded(value,pos(e))?.let { out+=it } }
+                }
                 is IrConst, is IrGetValue -> { /* a value without effect: nothing to emit */ }
                 // P-294: `Unit` as a statement (what a store into a `Unit` local is after UnitLocalsLowering, `if (c) u = Unit`): nothing to emit
                 is IrGetObjectValue -> if (!TypeMapper.isUnit(e.type)) unsupported(e, describe(e))
@@ -1699,7 +1847,7 @@ class IrToGo(
             // P-346 (Q799): a nil slice or map value of a non-null type, where a read of the variable may show it as null
             for (v in components) if (goNil.needsLocal(v)) {
                 val name = local(v, v) ?: continue
-                out += nilToEmpty(name, goType(v, v.type) ?: continue, pos(v))
+                out += nilToEmpty(name, goType(v, v.type) ?: continue, pos(v), v.type)
             }
             for (v in components) if (v.symbol !in reads) local(v, v)?.let { out += Assign(listOf(Ident("_")), "=", listOf(Ident(it)), pos(v)) }
         }
@@ -1875,20 +2023,33 @@ class IrToGo(
                     classes.lazyCompanionWrite(kind.property, v, c)?.let { return it }
                     val n = propertyName(c, kind.property) ?: return null
                     if (isTopLevelLateinit(kind.property)) return ExprStmt(lateinitCall(QualifiedName.expr(n), "Set", listOf(v), p), p)
+                    if (kotlinGo && TypeMapper.isVolatile(kind.property.backingField)) return classes.fieldStore(kind.property.backingField,QualifiedName.expr(n),v,p)
                     return assignment(QualifiedName.expr(n), c.origin, value, v, p) { a -> (a as? IrCall)?.let { Builtins.classify(it.symbol.owner, it.arguments.size) } == CalleeKind.PropertyRead(kind.property) }
                 }
-                is CalleeKind.GoIntrinsic -> if (kind.spec.isStatement) return intrinsicStatement(c, c.symbol.owner, kind.spec, p)
+                is CalleeKind.GoIntrinsic -> if (kind.spec.isStatement) {
+                    val statement = intrinsicStatement(c, c.symbol.owner, kind.spec, p)
+                    return if (statement is ExprStmt) statement.copy(expr = markSuspend(c, statement.expr)) else statement
+                }
                 is CalleeKind.ArrayOp -> if (kind.op == "set") {
                     val args = c.arguments
-                    val target = Index(expr(args[0] ?: return null) ?: return null, listOf(expr(args[1] ?: return null) ?: return null), p)
+                    val source = expr(args[0] ?: return null) ?: return null
+                    val index = arrayIndex(args[1] ?: return null) ?: return null
+                    val target = Index(source, listOf(index), p)
                     // an element of `Array<String?>` is the box of the value: `slots[0] = "x"` stores `rt.Ptr("x")` (P-10)
                     val elem = ((args[0]?.type as? IrSimpleType)?.arguments?.singleOrNull() as? IrTypeProjection)?.type
                     val value = args[2] ?: return null
-                    return Assign(listOf(target), "=", listOf((if (elem != null) exprAs(value, elem) else expr(value)) ?: return null), p)
+                    val item = (if (elem != null) exprAs(value, elem) else expr(value)) ?: return null
+                    if (TypeMapper.isReferenceArray(args[0]!!.type))
+                        return ExprStmt(Call(Selector(source,"Set",p),listOf(index,item),pos=p),p)
+                    return Assign(listOf(target),"=",listOf(item),p)
                 }
                 else -> {}
             }
-            return expr(c)?.let { discarded(it, p) }
+            return expr(c)?.let {
+                if (kotlinGo && it is Call && TypeMapper.isNoResult(c.type) && c.symbol.owner.name.asString() in setOf("error","string"))
+                    ExprStmt(it,p)
+                else discarded(it,p)
+            }
         }
 
         /**
@@ -1945,11 +2106,12 @@ class IrToGo(
             if (isInstanceField(e.symbol.owner)) {
                 val target = classes.fieldTarget(e) ?: return null
                 val v = exprInto(e.value, e.symbol.owner) ?: return null
+                if (kotlinGo && TypeMapper.isVolatile(e.symbol.owner)) return classes.fieldStore(e.symbol.owner,target,v,pos(e))
                 return assignment(target, e.origin, e.value, v, pos(e)) { false }
             }
             val name = packageVariable(e, e.symbol.owner) ?: return null
             // P-259: the value converted to the variable's type, as for a field of a class (`cached = id` of a `String?` variable is `cached = rt.Ptr(id)`)
-            return Assign(listOf(Ident(name)), "=", listOf(exprInto(e.value, e.symbol.owner) ?: return null), pos(e))
+            return classes.fieldStore(e.symbol.owner,Ident(name),exprInto(e.value,e.symbol.owner) ?: return null,pos(e))
         }
 
         /** A field of a class instance (a member property); the backing field of a companion object's property is a package variable (S3-03). */
@@ -1972,12 +2134,14 @@ class IrToGo(
             if (v.origin == IrDeclarationOrigin.FOR_LOOP_ITERATOR) { userIterator(v, out); return } // `for x in obj` over a user class (S3-11)
             // `val (a, b) = <inlined call>` copies the temporary that holds the call's result into the `<destruct>` temporary: the second one is the first (S2-08)
             val source = (v.initializer as? IrGetValue)?.symbol?.owner as? IrVariable
-            if (v.origin == IrDeclarationOrigin.IR_TEMPORARY_VARIABLE && !v.isVar && source != null && source.origin == IrDeclarationOrigin.IR_TEMPORARY_VARIABLE && optLocal(source) == optLocal(v)) {
+            val sameCarrier = !kotlinGo || source == null || source.type == v.type ||
+                TypeMapper.map(source.type)?.let { it == TypeMapper.map(v.type) } == true
+            if (v.origin == IrDeclarationOrigin.IR_TEMPORARY_VARIABLE && !v.isVar && source != null && sameCarrier && source.origin == IrDeclarationOrigin.IR_TEMPORARY_VARIABLE && optLocal(source) == optLocal(v)) {
                 loopIterators[v.symbol] = local(source, source) ?: return
                 return
             }
             // P-138: `val titles = xs.filter { }.map { }` copies the hoisted local `titles` of the chain (ExpressionToStatementLowering): the same Go variable, nothing to declare
-            if (v.origin == IrDeclarationOrigin.DEFINED && !v.isVar && source != null && source.origin == IrDeclarationOrigin.DEFINED && source.name == v.name && source !== v && optLocal(source) == optLocal(v) &&
+            if (v.origin == IrDeclarationOrigin.DEFINED && !v.isVar && source != null && sameCarrier && source.origin == IrDeclarationOrigin.DEFINED && source.name == v.name && source !== v && optLocal(source) == optLocal(v) &&
                 (!TypeMapper.isMutableList(source.type) || lists.isPrivate(source.symbol))) { // a boxed list (`*[]T`) is dereferenced to the slice that `v` is
                 loopIterators[v.symbol] = local(source, source) ?: return
                 return
@@ -2049,7 +2213,8 @@ class IrToGo(
             val natural = init != null && !needsDeclaredType(v.type, v.isVar, v.initializer?.type) && (TypeMapper.fqName(v.type) in TypeMapper.CONST_DEFAULTS || GoTyping.isTyped(init))
             out += when {
                 init == null -> VarStmt(name, type, null, p)
-                natural -> Assign(listOf(Ident(name)), ":=", listOf(init), p)
+                natural -> Assign(listOf(Ident(name)), ":=", listOf(init), p,
+                    bindingType = if (kotlinGo && (currentFn as? IrSimpleFunction)?.isSuspend == true) type else null)
                 else -> VarStmt(name, type, init, p)
             }
             // Go rejects a local that is never read (Kotlin only warns): `_ = x` right after the declaration counts as a use (S1-11).
@@ -2435,6 +2600,9 @@ class IrToGo(
             val call = cond as? IrCall ?: return null
             if (call.arguments.size != 2) return null
             val w = BooleanArray(1)
+            // Constant IR values for unsigned types are signed bit
+            // patterns. Leave the comparison to the typed Go expression.
+            if (kotlinGo && call.arguments.any { it?.type?.classFqName?.asString() in setOf("kotlin.UInt", "kotlin.ULong") }) return null
             val a = constInt(call.arguments[0], w) ?: return null
             val b = constInt(call.arguments[1], w) ?: return null
             val name = call.symbol.owner.name.asString()
@@ -2455,7 +2623,25 @@ class IrToGo(
             val vars = body.statements.take(count).map { it as? IrVariable ?: run { unsupported(w, "range loop without its variables"); return null } }
             val coll0 = (if (TypeMapper.isMutableList(w.condition.type)) listValue(w.condition) else expr(w.condition)) ?: return null
             // an rt.HashSet / rt.HashMap is walked through its iterator (P-25, ADR-0043)
-            val coll = if (TypeMapper.isHashed(w.condition.type)) Call(Selector(coll0, "All", pos(w)), pos = pos(w)) else coll0
+            val utf16 = kotlinGo && TypeMapper.fqName(w.condition.type) in setOf("kotlin.String","kotlin.CharSequence")
+            val coll = when {
+                w.origin == GoktOrigins.RANGE_ENTRY -> {
+                    val mutable = vars[0].type.classFqName?.asString() == "kotlin.collections.MutableMap.MutableEntry"
+                    if (kotlinGo && !mutable) Call(Selector(Ident(imports.use(Templates.RT)),"ReadSequence",pos(w)),listOf(coll0),pos=pos(w))
+                    else if (!mutable) Call(Selector(coll0, "Sequence", pos(w)), pos=pos(w))
+                    else {
+                        val entries = Call(Selector(Ident(imports.use(Templates.RT)), "MutableEntries", pos(w)),
+                            listOf(coll0), pos=pos(w))
+                        Call(Selector(entries, "All", pos(w)), pos=pos(w))
+                    }
+                }
+                TypeMapper.isObjectList(w.condition.type) || TypeMapper.isProjectedGoSlice(w.condition.type) || TypeMapper.isReferenceArray(w.condition.type) -> Call(Selector(coll0,"Indexed",pos(w)),pos=pos(w))
+                TypeMapper.isCharSequence(w.condition.type) || kotlinGo && TypeMapper.fqName(w.condition.type)=="kotlin.text.StringBuilder" -> Call(Selector(Ident(imports.use(Templates.RT)),"CharUnits",pos(w)),listOf(coll0),pos=pos(w))
+                utf16 -> Call(Selector(Ident(imports.use(Templates.RT)), "StringUnits", pos(w)), listOf(coll0), pos = pos(w))
+                TypeMapper.isHashed(w.condition.type) || TypeMapper.isReferenceSequence(w.condition.type) ->
+                    Call(Selector(coll0, "All", pos(w)), pos = pos(w))
+                else -> coll0
+            }
             // a loop variable that nothing reads must not be declared (Go rejects it): `_`
             fun name(v: IrVariable): GoExpr? = if (v.symbol in reads) local(v, v)?.let { Ident(it, pos(v)) } else Ident("_", pos(v))
             val names = vars.map { name(it) ?: return null }
@@ -2465,6 +2651,23 @@ class IrToGo(
             if (value.isBlank()) value = null
             if (value == null && key.isBlank()) key = null // nothing used: `for range xs`
             val out = ArrayList<GoStmt>()
+            if (value is Ident && !value.isBlank()) {
+                val normalized = arrayValue(value, w.condition.type, pos(w))
+                if (normalized !== value) out += Assign(listOf(value), "=", listOf(normalized), pos(w))
+            }
+            // An inlined loop may iterate narrower storage than its
+            // formal loop variable (notably List<T> used as List<T?>).
+            if (kotlinGo && w.origin == GoktOrigins.RANGE_VALUE && value is Ident &&
+                (TypeMapper.isObjectList(w.condition.type) || TypeMapper.isProjectedGoSlice(w.condition.type) || w.condition.type.classFqName?.asString() == "kotlin.Array")) {
+                val item = typeArgOf(w.condition.type,0)
+                val wanted = vars.single().type
+                if (item != null && TypeMapper.isBoxed(wanted) &&
+                    TypeMapper.map(item) == TypeMapper.boxedElem(wanted)) {
+                    val raw = Ident(freshTemp(),pos(w))
+                    out += Assign(listOf(value),":=",listOf(convertGo(raw,item,wanted,w)),pos(w))
+                    value = raw
+                }
+            }
             // P-140: a channel of a struct by value (`Ticker.C`) hands out the struct: `for _t1 := range ch { t := &_t1 ...`, the pointer that Kotlin holds (as in a `select` case, P-137)
             if (TypeMapper.isValChan(w.condition.type) && key is Ident && !key.isBlank()) {
                 val raw = Ident(freshTemp(), pos(w))
@@ -2475,7 +2678,17 @@ class IrToGo(
             if (w.origin != GoktOrigins.RANGE_VALUE && keyedCollection(w.condition.type) != null && key is Ident && !key.isBlank())
                 out += Assign(listOf(key), ":=", listOf(Call(Selector(key, MapKeys.FROM_KEY, key.pos), pos = key.pos)), key.pos)
             within(w) { body.statements.drop(count).forEach { statement(it, out) } }
-            val loop = ForRange(key = key, value = value, x = coll, body = Block(out, pos(w.body ?: w)), pos = pos(w))
+            val source = when {
+                w.origin == GoktOrigins.RANGE_ENTRY -> RangeSource.KEYS
+                TypeMapper.isObjectList(w.condition.type) || TypeMapper.isProjectedGoSlice(w.condition.type) || TypeMapper.isReferenceArray(w.condition.type) -> RangeSource.LIST
+                TypeMapper.isChan(w.condition.type) -> RangeSource.CHANNEL
+                TypeMapper.isHashed(w.condition.type) && TypeMapper.isMap(w.condition.type) -> RangeSource.ENTRIES
+                TypeMapper.isHashed(w.condition.type) || TypeMapper.isSequence(w.condition.type) -> RangeSource.KEYS
+                TypeMapper.isMap(w.condition.type) || TypeMapper.isSet(w.condition.type) -> RangeSource.MAP
+                !utf16 && TypeMapper.fqName(w.condition.type) == "kotlin.String" -> RangeSource.TEXT
+                else -> RangeSource.INDEXED
+            }
+            val loop = ForRange(key = key, value = value, x = coll, body = Block(out, pos(w.body ?: w)), pos = pos(w), source = source)
             return labeled(w, loop)
         }
 
@@ -2627,7 +2840,7 @@ class IrToGo(
         /** An `is` / `as`-free type test (`x is T`) of a local `val` or parameter, which narrows it; null for anything else. */
         private fun narrowingTest(c: IrExpression): IrTypeOperatorCall? {
             val t = c as? IrTypeOperatorCall ?: return null
-            if (t.operator != IrTypeOperator.INSTANCEOF) return null
+            if (t.operator != IrTypeOperator.INSTANCEOF || TypeMapper.needsRuntimeTest(t.typeOperand)) return null
             val v = (t.argument as? IrGetValue)?.symbol?.owner ?: return null
             val local = (v is IrValueParameter && v.kind == IrParameterKind.Regular) || (v is IrVariable && !v.isVar)
             // P-184: a primitive or a box is no interface value, so no Go assertion narrows it (its test is `rt.Is` of [castOperand] in [typeOperator])
@@ -2722,6 +2935,11 @@ class IrToGo(
          */
         private fun switchOperand(arg: IrExpression, g: GoExpr): GoExpr {
             val t = arg.type
+            if (kotlinGo && (TypeMapper.isIterable(t) || TypeMapper.isIterator(t) || TypeMapper.isAbstractCollection(t))) {
+                // A concrete range cannot satisfy Iterable<N> for every N.
+                // Match the dynamic object, including through covariant views.
+                return unviewCall(g)
+            }
             if (TypeMapper.isInterface(t) || TypeMapper.isGoAny(t) || TypeMapper.isTypeParam(t) || TypeMapper.isOpt(t) || TypeMapper.isErased(t)) return g
             val rt = { Ident(imports.use(Templates.RT)) }
             return when {
@@ -2873,7 +3091,11 @@ class IrToGo(
                 if (st != null) { structs += st; out += st; out += GoType.Pointer(st); return true }
                 // P-352: `is Number` is the case of every Go type a number has (`case int8, int16, int, int64, float32, float64:`); a case of several types binds the
                 // subject's `any`, which is what a `Number` is, so the branch reads the subject as it is (no narrowing)
-                if (c is IrTypeOperatorCall && TypeMapper.isNumber(tested)) { out += TypeMapper.numberGoTypes(); return true }
+                if (c is IrTypeOperatorCall && TypeMapper.isNumber(tested)) {
+                    out += TypeMapper.numberGoTypes()
+                    if (kotlinGo) out += GoType.Named(imports.use(Templates.RT),"KotlinNumber")
+                    return true
+                }
                 val t = goType(c, tested) ?: return false
                 out += t
                 return true
@@ -2940,7 +3162,10 @@ class IrToGo(
             val g = expr0(e)
             if (g == null && diagnostics.reports == reported) unsupported(e, "${describe(e)} (no Go translation)")
             // P-340 (Q793): a Go slice or map that may be nil, read where it may reach a nullable array or collection: the empty one instead of nil
-            if (g != null && goNil.needs(e)) return Call(Selector(Ident(imports.use(Templates.RT)), if (GoNilReads.isMap(e.type)) "OrEmptyMap" else "OrEmpty"), listOf(g), pos = g.pos)
+            if (g != null && goNil.needs(e)) {
+                val operation = GoNilReads.emptyHelper(e.type)
+                return Call(Selector(Ident(imports.use(Templates.RT)),operation),listOf(g),pos=g.pos)
+            }
             // the read of a `T?` variable as a `T` (the else branch of an elvis, after a null check): the value of the `Opt` (Q112)
             if (g != null && e is IrGetValue && TypeMapper.isOpt(e.symbol.owner.type) && !TypeMapper.isOpt(e.type)) return Call(Selector(g, "Value", g.pos), pos = g.pos)
             // P-348: the read of an `rt.Opt[X]` local, parameter, field or result is the box that a `Segment?` is everywhere else (`o.Ptr()`, [OptReads] takes it back
@@ -2955,9 +3180,9 @@ class IrToGo(
                 is IrConst -> const(e)
                 is IrStringConcatenation -> stringConcat(e, p)
                 is IrGetEnumValue -> if (TypeMapper.isRtEnum(e.type)) Selector(Ident(imports.use(Templates.RT)), TypeMapper.rtEnumEntryName(e.type, e.symbol.owner.name.asString()), p) else classes.enumValue(e)
-                is IrGetField -> if (isInstanceField(e.symbol.owner)) classes.fieldTarget(e) else packageVariable(e, e.symbol.owner)?.let { QualifiedName.expr(it, p) }
+                is IrGetField -> (if (isInstanceField(e.symbol.owner)) classes.fieldTarget(e) else packageVariable(e, e.symbol.owner)?.let { QualifiedName.expr(it,p) })?.let {classes.fieldLoad(e.symbol.owner,it,p)}
                 is IrGetObjectValue -> if (TypeMapper.isUnit(e.type)) CompositeLit(GoType.Struct(), emptyList(), p) else classes.objectValue(e) // `Unit` as a value is `struct{}{}` (D9)
-                is IrVararg -> varargValue(e, p)
+                is IrVararg -> varargValue(e,p)?.let { arrayReference(e.type,it,p) }
                 is IrGetValue -> if ((e.symbol.owner as? IrVariable)?.isLateinit == true) {
                     (classes.capturedRead(e, e.symbol.owner) ?: local(e, e.symbol.owner)?.let { Ident(it, p) })?.let { lateinitCall(it, "Get", listOf(BasicLit.string(e.symbol.owner.let { d -> (d as IrVariable).name.asString() }, p)), p) }
                 } else classes.capturedRead(e, e.symbol.owner) ?: if (e.symbol.owner.let { it is org.jetbrains.kotlin.ir.declarations.IrValueParameter && it.kind == IrParameterKind.DispatchReceiver }) {
@@ -2965,6 +3190,10 @@ class IrToGo(
                 } else if (lists.isPrivate(e.symbol)) { unsupported(e, "list ${e.symbol.owner.name} used as a MutableList value here (it is a plain slice, not a boxed list; copy it with toList() or pass it as a List)"); null } else local(e, e.symbol.owner)?.let { goErrorRead(e.symbol.owner, Ident(it, p)) }?.let { g -> goFuncLocals[e.symbol]?.let { goCalls.goFuncRead(g, it, e.type, e) } ?: g }
                 is IrCall -> (presets[e] ?: call(e))?.let { optResult(e, it) }
                 is IrConstructorCall -> constructorCall(e)
+                is IrClassReference -> reflection.klass(e.classType,p)
+                is IrGetClass -> reflection.dynamic(goSlices.boxed(e.argument) ?: return null,p)
+                is IrRichPropertyReference -> propertyReference(e)
+                is IrRichFunctionReference -> richReference(e)
                 is IrFunctionExpression -> funcLit(e.function)
                 is IrFunctionReference -> functionReference(e)
                 is IrBlock -> when (e.origin) {
@@ -2989,6 +3218,371 @@ class IrToGo(
         private fun typeOperator(e: IrTypeOperatorCall): GoExpr? {
             val p = pos(e)
             val arg = e.argument
+            if (kotlinGo && (TypeMapper.isGoSlice(e.typeOperand) || TypeMapper.isGoSlice(arg.type) ||
+                goSlices.needsView(arg.type, e.typeOperand)))
+                goSlices.typeOperator(e)?.let { return it }
+            if (kotlinGo && TypeMapper.isUnit(e.typeOperand.makeNotNull()) &&
+                (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type)) && e.operator in
+                    setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST, IrTypeOperator.IMPLICIT_CAST,
+                        IrTypeOperator.INSTANCEOF, IrTypeOperator.NOT_INSTANCEOF)) {
+                val nullable = e.typeOperand.isMarkedNullable()
+                val operation = when (e.operator) {
+                    IrTypeOperator.INSTANCEOF, IrTypeOperator.NOT_INSTANCEOF -> if (nullable) "IsOrNil" else "Is"
+                    IrTypeOperator.SAFE_CAST -> "AsPtrOrNil"
+                    else -> if (nullable) "AsPtrOrNilCast" else "As"
+                }
+                val value = expr(arg) ?: return null
+                val parameters = if (operation in setOf("As","AsPtrOrNilCast"))
+                    listOf(value, BasicLit.string("kotlin.Unit",p)) else listOf(value)
+                val call = Call(Selector(Ident(imports.use(Templates.RT)),operation,p),parameters,targs=listOf(GoType.Struct()),pos=p)
+                return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",call,p) else call
+            }
+            if (kotlinGo && e.operator == IrTypeOperator.IMPLICIT_CAST &&
+                TypeMapper.isBoxed(e.typeOperand) && TypeMapper.isAny(arg.type)) {
+                val item = TypeMapper.boxedElem(e.typeOperand) ?: return null
+                val label = TypeMapper.describe(e.typeOperand.makeNotNull())
+                return Call(Selector(Ident(imports.use(Templates.RT)),"AsPtrOrNilCast",p),
+                    listOf(expr(arg) ?: return null,BasicLit.string(label,p)),targs=listOf(item),pos=p)
+            }
+            if (kotlinGo && TypeMapper.needsClassifierCheck(e.typeOperand)) {
+                val target = e.typeOperand
+                val test = e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF
+                val explicit = e.operator == IrTypeOperator.CAST || e.operator == IrTypeOperator.SAFE_CAST
+                val erased = e.operator == IrTypeOperator.IMPLICIT_CAST &&
+                    (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type) || arg.type != target &&
+                        TypeMapper.map(arg.type) == TypeMapper.map(target) && arg.type.classFqName != target.classFqName)
+                if (test || explicit || erased) {
+                    val rt = Ident(imports.use(Templates.RT), p)
+                    val args = listOf(reflection.klass(target,p), expr(arg) ?: return null,
+                        Ident(target.isMarkedNullable().toString(), p))
+                    if (test) {
+                        val call = Call(Selector(rt, "IsLibraryClass", p), args, pos = p)
+                        return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!", call, p) else call
+                    }
+                    val carrier = goType(e, target.makeNotNull()) ?: return null
+                    val safe = Ident((e.operator == IrTypeOperator.SAFE_CAST).toString(), p)
+                    return Call(Selector(rt, "CastLibraryClass", p), args + safe, targs = listOf(carrier), pos = p)
+                }
+            }
+            if (kotlinGo && TypeMapper.isContextType(e.typeOperand)) {
+                val target = e.typeOperand
+                val test = e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF
+                val explicit = e.operator == IrTypeOperator.CAST || e.operator == IrTypeOperator.SAFE_CAST
+                val erased = e.operator == IrTypeOperator.IMPLICIT_CAST &&
+                    (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type))
+                if (test || explicit || erased) {
+                    val rt = Ident(imports.use(Templates.RT),p)
+                    val kind = target.classFqName!!.shortName().asString()
+                    val args = listOf(expr(arg) ?: return null, BasicLit.string(kind,p),
+                        Ident(target.isMarkedNullable().toString(),p))
+                    if (test) {
+                        val result = Call(Selector(rt,"IsContextType",p),args,pos=p)
+                        return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",result,p) else result
+                    }
+                    val safe = Ident((e.operator==IrTypeOperator.SAFE_CAST).toString(),p)
+                    val carrier = goType(e,target.makeNotNull()) ?: return null
+                    return Call(Selector(rt,"CastContextType",p),args + safe,targs=listOf(carrier),pos=p)
+                }
+            }
+            // At an erased function cast, its arity and suspension mode
+            // stay fixed. Narrower arguments are checked on invocation.
+            if (kotlinGo && e.operator in setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST) &&
+                (!arg.type.isMarkedNullable() || e.typeOperand.isMarkedNullable() || e.operator == IrTypeOperator.SAFE_CAST) &&
+                funcParts(arg.type) != null && funcParts(e.typeOperand) != null &&
+                FuncTypes.isSuspendType(arg.type) == FuncTypes.isSuspendType(e.typeOperand)) {
+                val source = TypeMapper.map(arg.type)
+                if (source != null && source == TypeMapper.map(e.typeOperand)) return expr(arg)
+                if (funcWidens(arg.type, e.typeOperand))
+                    return funcAdapter(arg.type, e.typeOperand, e, simple = false) { expr(arg) }
+            }
+            if (kotlinGo && TypeMapper.isChannelEndpoint(e.typeOperand)) {
+                val target = e.typeOperand
+                val test = e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF
+                val cast = e.operator == IrTypeOperator.CAST || e.operator == IrTypeOperator.SAFE_CAST
+                val erased = e.operator == IrTypeOperator.IMPLICIT_CAST &&
+                    (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type) ||
+                        TypeMapper.isJobType(arg.type) || TypeMapper.isChannelEndpoint(arg.type) &&
+                        TypeMapper.map(arg.type) != TypeMapper.map(target))
+                if (test || cast || erased) {
+                    val kind = target.classFqName!!.shortName().asString()
+                    val rt = Ident(imports.use(Templates.RT), p)
+                    val args = listOf(expr(arg) ?: return null, BasicLit.string(kind, p),
+                        Ident(target.isMarkedNullable().toString(), p))
+                    if (test) {
+                        val result = Call(Selector(rt, "IsChannelType", p), args, pos = p)
+                        return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!", result, p) else result
+                    }
+                    val item = typeArgOf(target, 0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                    val method = if (TypeMapper.isProducerScope(target)) "CastProducerScope" else "CastChannel"
+                    return Call(Selector(rt, method, p), args + Ident((e.operator == IrTypeOperator.SAFE_CAST).toString(), p),
+                        targs = listOf(item), pos = p)
+                }
+            }
+            if (kotlinGo && TypeMapper.isJobType(e.typeOperand)) {
+                val target = e.typeOperand
+                val test = e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF
+                val explicit = e.operator == IrTypeOperator.CAST || e.operator == IrTypeOperator.SAFE_CAST
+                val erased = e.operator == IrTypeOperator.IMPLICIT_CAST &&
+                    (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type) ||
+                        TypeMapper.isJobType(arg.type) && arg.type.classFqName != target.classFqName)
+                if (test || explicit || erased) {
+                    val rt = Ident(imports.use(Templates.RT),p)
+                    val kind = target.classFqName!!.shortName().asString()
+                    val args = listOf(expr(arg) ?: return null, BasicLit.string(kind,p),
+                        Ident(target.isMarkedNullable().toString(),p))
+                    if (test) {
+                        val result = Call(Selector(rt,"IsJobType",p),args,pos=p)
+                        return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",result,p) else result
+                    }
+                    val item = typeArgOf(target,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                    val safe = Ident((e.operator==IrTypeOperator.SAFE_CAST).toString(),p)
+                    val method = if (TypeMapper.isDeferred(target)) "Cast$kind" else "CastJob"
+                    return Call(Selector(rt,method,p),args + safe,
+                        targs=if (TypeMapper.isDeferred(target)) listOf(item) else emptyList(),pos=p)
+                }
+            }
+            if (kotlinGo && e.typeOperand.classFqName?.asString() == "kotlin.Enum" &&
+                e.operator in setOf(IrTypeOperator.INSTANCEOF, IrTypeOperator.NOT_INSTANCEOF, IrTypeOperator.CAST,
+                    IrTypeOperator.IMPLICIT_CAST, IrTypeOperator.SAFE_CAST)) {
+                val test = e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF
+                val args = mutableListOf(expr(arg) ?: return null, Ident(e.typeOperand.isMarkedNullable().toString(), p))
+                if (!test) args += Ident((e.operator == IrTypeOperator.SAFE_CAST).toString(),p)
+                val fn = Selector(Ident(imports.use(Templates.RT)), if (test) "IsEnum" else "CastEnum",p)
+                val result = Call(fn,args,pos=p)
+                return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",result,p) else result
+            }
+            if (kotlinGo && (TypeMapper.isHotFlow(e.typeOperand) ||
+                e.typeOperand.classFqName?.asString() in TypeMapper.FLOW_BASES)) {
+                val target = e.typeOperand
+                val kind = target.classFqName!!.shortName().asString()
+                val test = e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF
+                val explicit = e.operator == IrTypeOperator.CAST || e.operator == IrTypeOperator.SAFE_CAST
+                val erased = e.operator == IrTypeOperator.IMPLICIT_CAST &&
+                    (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type))
+                if (test || explicit || erased) {
+                    val rt = Ident(imports.use(Templates.RT), p)
+                    val args = listOf(expr(arg) ?: return null, BasicLit.string(kind,p), Ident(target.isMarkedNullable().toString(),p))
+                    if (test) {
+                        val result = Call(Selector(rt,"IsFlowType",p),args,pos=p)
+                        return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",result,p) else result
+                    }
+                    val item = typeArgOf(target,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                    val safe = Ident((e.operator == IrTypeOperator.SAFE_CAST).toString(),p)
+                    val method = if (TypeMapper.isHotFlow(target)) "CastHotFlow" else if (TypeMapper.isColdFlow(target)) "CastFlow" else "Cast$kind"
+                    return Call(Selector(rt,method,p),args + safe,targs=listOf(item),pos=p)
+                }
+            }
+            if (kotlinGo && e.operator in setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST, IrTypeOperator.IMPLICIT_CAST) &&
+                !arg.type.isMarkedNullable() && TypeMapper.isRuntime(e.typeOperand)) {
+                val target = e.typeOperand.makeNotNull()
+                if (TypeMapper.isBoxed(e.type) && TypeMapper.boxedElem(e.type) == TypeMapper.map(arg.type))
+                    return exprAs(arg,e.type)
+                if (TypeMapper.map(arg.type) == TypeMapper.map(e.type) ||
+                    target.classFqName?.asString() in TypeMapper.RANGE_INTERFACES &&
+                    arg.type.classOrNull?.owner?.let { child -> target.classOrNull?.owner?.let { isSubclass(child,it) } } == true)
+                    return expr(arg)
+            }
+            if (TypeMapper.isReferenceArray(e.typeOperand) &&
+                e.operator in setOf(IrTypeOperator.INSTANCEOF, IrTypeOperator.NOT_INSTANCEOF, IrTypeOperator.CAST,
+                    IrTypeOperator.SAFE_CAST, IrTypeOperator.IMPLICIT_CAST)) {
+                val value = expr(arg) ?: return null
+                val target = e.typeOperand
+                val test = e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF
+                if (!test && !arg.type.isMarkedNullable() && TypeMapper.map(arg.type) == TypeMapper.map(target) &&
+                    arrayTag(target, p).isEmpty()) return value
+                val element = TypeMapper.arraySlice(target)?.elem ?: return null
+                val arguments = mutableListOf(value, Ident(target.isMarkedNullable().toString(), p))
+                if (!test) arguments += Ident((e.operator == IrTypeOperator.SAFE_CAST).toString(), p)
+                arguments += arrayTag(target, p)
+                val operation = if (test) "IsReferenceArray" else "CastReferenceArray"
+                val result = Call(Selector(Ident(imports.use(Templates.RT)), operation, p), arguments, targs=listOf(element), pos=p)
+                return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!", result, p) else result
+            }
+            if (kotlinGo) {
+                val target = e.typeOperand
+                val kind = IterationAdapters.target(target.classFqName?.asString())
+                val test = e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF
+                val explicit = e.operator == IrTypeOperator.CAST || e.operator == IrTypeOperator.SAFE_CAST
+                // A smart cast after "source is Collection<*>" also
+                // occurs when source was statically an Iterable or a
+                // user implementation. Recover the runtime projection
+                // without opening its iterator or reading an element.
+                val collectionView = (kind == "Collection" || kind == "MutableCollection") &&
+                    !TypeMapper.isObjectList(arg.type) && !TypeMapper.isSet(arg.type.makeNotNull()) &&
+                    !TypeMapper.isDeque(arg.type) && !TypeMapper.isAbstractCollection(arg.type)
+                val erased = e.operator == IrTypeOperator.IMPLICIT_CAST &&
+                    (collectionView || TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type) ||
+                        arg.type.isMarkedNullable() && (arg.type.classFqName == target.classFqName ||
+                            kind == "Iterable" && (TypeMapper.isObjectList(arg.type.makeNotNull()) ||
+                                TypeMapper.isSet(arg.type.makeNotNull()) || TypeMapper.isDeque(arg.type.makeNotNull()) ||
+                                TypeMapper.isAbstractCollection(arg.type.makeNotNull()))))
+                if (kind != null && (test || explicit || erased)) {
+                    val rt = Ident(imports.use(Templates.RT), p)
+                    val args = listOf(expr(arg) ?: return null, BasicLit.string(kind,p), Ident(target.isMarkedNullable().toString(),p))
+                    if (test) {
+                        val result = Call(Selector(rt,"IsIterationType",p),args,pos=p)
+                        return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",result,p) else result
+                    }
+                    val item = typeArgOf(target,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                    val safe = Ident((e.operator == IrTypeOperator.SAFE_CAST).toString(),p)
+                    return Call(Selector(rt,IterationAdapters.cast(kind),p),args + safe,targs=listOf(item),pos=p)
+                }
+            }
+            if (kotlinGo && e.typeOperand.classFqName?.asString() in setOf("kotlin.collections.List",
+                    "kotlin.collections.MutableList", "kotlin.collections.ArrayList") &&
+                (e.operator in setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST) ||
+                    e.operator == IrTypeOperator.IMPLICIT_CAST && (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type)))) {
+                val target = e.typeOperand.classFqName?.shortName()?.asString() ?: return null
+                val item = typeArgOf(e.typeOperand,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                val args = listOf(expr(arg) ?: return null, BasicLit.string(target,p),
+                    Ident(e.typeOperand.isMarkedNullable().toString(),p), Ident((e.operator==IrTypeOperator.SAFE_CAST).toString(),p))
+                return Call(Selector(Ident(imports.use(Templates.RT)),"CastKList",p),args,targs=listOf(item),pos=p)
+            }
+            if (kotlinGo && TypeMapper.isHashed(e.typeOperand) &&
+                e.operator in setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST, IrTypeOperator.IMPLICIT_CAST)) {
+                val value = expr(arg) ?: return null
+                val target = e.typeOperand.classFqName?.shortName()?.asString()
+                val safe = e.operator == IrTypeOperator.SAFE_CAST
+                if ((target in TypeMapper.HASH_IMPLEMENTATIONS || target in setOf("MutableMap","MutableSet")) &&
+                    arg.type.classFqName != e.typeOperand.classFqName) {
+                    val checked = Call(Selector(Ident(imports.use(Templates.RT)), "CheckedHashClass",p),
+                        listOf(value, BasicLit.string(target!!,p), Ident(e.typeOperand.isMarkedNullable().toString(),p),
+                            Ident(safe.toString(),p)),pos=p)
+                    return hashView(checked, e.typeOperand, e, safe)
+                }
+                if (!arg.type.isMarkedNullable() && TypeMapper.map(arg.type) == TypeMapper.map(e.type)) return value
+                return hashView(value, e.typeOperand, e, safe)
+            }
+            if (kotlinGo && e.typeOperand.classFqName?.asString() == "kotlin.UByteArray" &&
+                (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type))) {
+                val value = expr(arg) ?: return null
+                val rt = Ident(imports.use(Templates.RT))
+                val raw = Call(Selector(rt, "UnboxUBytes", p), listOf(value), pos=p)
+                val element = GoType.Slice(GoType.Named(null, "uint8"))
+                val nullable = e.typeOperand.isMarkedNullable()
+                val fn = when(e.operator) {
+                    IrTypeOperator.INSTANCEOF, IrTypeOperator.NOT_INSTANCEOF -> if (nullable) "IsOrNil" else "Is"
+                    IrTypeOperator.SAFE_CAST -> "AsOrNil"
+                    else -> if (nullable) "AsOrNilCast" else "As"
+                }
+                val args = if (fn == "As" || fn == "AsOrNilCast") listOf(raw, BasicLit.string("kotlin.UByteArray",p)) else listOf(raw)
+                val result = Call(Selector(rt,fn,p), args, targs=listOf(element), pos=p)
+                return if(e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",result,p) else result
+            }
+            if (kotlinGo && (TypeMapper.isAny(arg.type) || TypeMapper.isTypeParam(arg.type)) &&
+                e.typeOperand.classFqName?.asString()?.let(Builtins::isArrayClass) == true &&
+                !TypeMapper.isReferenceArray(e.typeOperand) && !isByteArray(e.typeOperand)) {
+                val value = expr(arg) ?: return null
+                val array = TypeMapper.map(e.typeOperand.makeNotNull()) ?: return null
+                val nullable = e.typeOperand.isMarkedNullable()
+                val method = when (e.operator) {
+                    IrTypeOperator.INSTANCEOF, IrTypeOperator.NOT_INSTANCEOF -> if (nullable) "IsOrNil" else "Is"
+                    IrTypeOperator.SAFE_CAST -> "AsOrNil"
+                    else -> if (nullable) "AsOrNilCast" else "As"
+                }
+                val arguments = if (method == "As" || method == "AsOrNilCast")
+                    listOf(value, BasicLit.string(TypeMapper.describe(e.typeOperand), p)) else listOf(value)
+                val result = Call(Selector(Ident(imports.use(Templates.RT)), method, p), arguments, targs=listOf(array), pos=p)
+                return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!", result, p) else result
+            }
+            if (kotlinGo && TypeMapper.isEntry(e.typeOperand)) {
+                val value = expr(arg) ?: return null
+                val rt = Ident(imports.use(Templates.RT))
+                val nullable = Ident(e.typeOperand.isMarkedNullable().toString(),p)
+                if (e.operator == IrTypeOperator.INSTANCEOF || e.operator == IrTypeOperator.NOT_INSTANCEOF) {
+                    val test = Call(Selector(rt, "IsReadEntry", p), listOf(value,nullable), pos=p)
+                    return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",test,p) else test
+                }
+                if (TypeMapper.map(arg.type) == TypeMapper.map(e.typeOperand) &&
+                    (!arg.type.isMarkedNullable() || e.type.isMarkedNullable())) return value
+                val destination = TypeMapper.map(e.typeOperand) as? GoType.Named ?: return null
+                val safe = Ident((e.operator == IrTypeOperator.SAFE_CAST).toString(),p)
+                return Call(Selector(rt, "CastReadEntry", p),listOf(value, nullable, safe),targs=destination.targs,pos=p)
+            }
+            // An explicit use-site projection changes the Kotlin
+            // operations available, without changing storage or identity.
+            if (kotlinGo && e.operator in setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST) &&
+                arg.type.classFqName?.asString()?.let(Builtins::isArrayClass)==true &&
+                arg.type.classFqName==e.typeOperand.classFqName &&
+                (!arg.type.isMarkedNullable() || e.type.isMarkedNullable()) &&
+                TypeMapper.map(arg.type)?.let { it == TypeMapper.map(e.type) }==true)
+                return expr(arg)
+            if (kotlinGo && arg is IrConst && arg.value == null &&
+                (e.operator == IrTypeOperator.SAFE_CAST || e.operator == IrTypeOperator.CAST && e.typeOperand.isMarkedNullable()))
+                return zero(e, e.type)
+            if (kotlinGo && e.operator in setOf(IrTypeOperator.INSTANCEOF,IrTypeOperator.NOT_INSTANCEOF)) {
+                val target = e.typeOperand.classFqName?.asString()
+                if (target == "kotlin.enums.EnumEntries" || target?.startsWith("kotlin.collections.") == true &&
+                    target.substringAfterLast('.') in (setOf("List","MutableList","Set","MutableSet","Collection","MutableCollection","Map","MutableMap","ArrayDeque","ArrayList","RandomAccess") + TypeMapper.HASH_IMPLEMENTATIONS)) {
+                    val test = Call(Selector(Ident(imports.use(Templates.RT)),"IsCollectionType",p),
+                        listOf(expr(arg) ?: return null, BasicLit.string(target!!.substringAfterLast('.'),p),
+                            Ident(e.typeOperand.isMarkedNullable().toString(),p)),pos=p)
+                    return if (e.operator == IrTypeOperator.NOT_INSTANCEOF) Unary("!",test,p) else test
+                }
+            }
+            if (kotlinGo && !arg.type.isMarkedNullable() && e.operator in
+                setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST, IrTypeOperator.IMPLICIT_CAST)) {
+                if (e.typeOperand.classFqName?.asString()=="kotlin.text.Appendable" &&
+                    arg.type.classFqName?.asString()=="kotlin.text.StringBuilder") return exprAs(arg,e.typeOperand)
+                if (TypeMapper.isIterable(e.typeOperand) && (TypeMapper.isObjectList(arg.type) ||
+                    TypeMapper.isSet(arg.type) || TypeMapper.isDeque(arg.type) || TypeMapper.isAbstractCollection(arg.type)) &&
+                    typeArgOf(arg.type,0) == typeArgOf(e.typeOperand,0)) return expr(arg)
+                val comparable = e.typeOperand.classFqName?.asString() == "kotlin.Comparable"
+                if (comparable && arg.type.classOrNull?.owner?.superTypes?.any {
+                        it.classFqName?.asString() == "kotlin.Comparable"
+                    } == true) return expr(arg)
+                if (TypeMapper.isObjectList(arg.type) &&
+                    e.typeOperand.classFqName?.asString() == "kotlin.collections.List") {
+                    val source = expr(arg) ?: return null
+                    return if (widensObjectList(arg.type, e.typeOperand))
+                        widenObjectList(source, arg.type, e.typeOperand, e) else source
+                }
+            }
+            if (kotlinGo && e.operator == IrTypeOperator.IMPLICIT_CAST) {
+                if (TypeMapper.isAbstractCollection(arg.type.makeNotNull()) && TypeMapper.isIterable(e.typeOperand)) {
+                    val value = expr(arg) ?: return null
+                    val from = traversalElement(arg.type)
+                    val to = traversalElement(e.typeOperand)
+                    return if (from == to) value else
+                        Call(Selector(Ident(imports.use(Templates.RT)), "WidenIterable", p),
+                            listOf(value), targs = listOf(to, from), pos = p)
+                }
+                val formal = TypeMapper.typeParameter(arg.type)
+                if (formal != null && (TypeMapper.isIterable(e.typeOperand) || TypeMapper.isIterator(e.typeOperand) ||
+                        TypeMapper.isAbstractCollection(e.typeOperand) || e.typeOperand.classFqName?.asString() == "kotlin.Comparable") &&
+                    formal.superTypes.any { it.classFqName == e.typeOperand.classFqName }) return expr(arg)
+                if (TypeMapper.isBoxed(e.typeOperand) && !arg.type.isMarkedNullable() &&
+                    TypeMapper.boxedElem(e.typeOperand)==TypeMapper.map(arg.type)) return exprAs(arg,e.typeOperand)
+                if (TypeMapper.isAbstractCollection(e.typeOperand) &&
+                    (TypeMapper.isObjectList(arg.type) || TypeMapper.isSet(arg.type.makeNotNull()) ||
+                        TypeMapper.isDeque(arg.type) || TypeMapper.isAbstractCollection(arg.type))) {
+                    val target = TypeMapper.map(e.typeOperand) as? GoType.Named ?: return null
+                    val method = if (target.name == "MutableCollection") "MutableCollectionOf" else "CollectionOf"
+                    return collectionAccess(method,listOf(expr(arg) ?: return null),target.targs,p)
+                }
+                if (e.typeOperand.classFqName?.asString() in setOf("kotlin.coroutines.CoroutineContext",
+                        "kotlin.coroutines.CoroutineContext.Element", "kotlin.coroutines.ContinuationInterceptor") &&
+                    TypeMapper.contextElementClass(arg.type)) return expr(arg)
+            }
+            if (kotlinGo && (e.operator==IrTypeOperator.INSTANCEOF || e.operator==IrTypeOperator.NOT_INSTANCEOF) &&
+                !e.typeOperand.isMarkedNullable() && arg.type.isMarkedNullable() &&
+                arg.type.makeNotNull()==e.typeOperand && TypeMapper.isNilable(e.typeOperand)) {
+                return Binary(if(e.operator==IrTypeOperator.INSTANCEOF) "!=" else "==",
+                    expr(arg) ?: return null, Ident("nil",p),p)
+            }
+            if (TypeMapper.isCharSequence(e.typeOperand)) {
+                if (e.operator==IrTypeOperator.IMPLICIT_CAST) return exprAs(arg,e.typeOperand)
+                val nullable=Ident(e.typeOperand.isMarkedNullable().toString(),p)
+                val rt=Ident(imports.use(Templates.RT))
+                if (e.operator==IrTypeOperator.INSTANCEOF || e.operator==IrTypeOperator.NOT_INSTANCEOF) {
+                    val test=Call(Selector(rt,"CharSequenceType",p),listOf(expr(arg)?:return null,nullable),pos=p)
+                    return if(e.operator==IrTypeOperator.NOT_INSTANCEOF) Unary("!",test,p) else test
+                }
+                if (e.operator==IrTypeOperator.CAST || e.operator==IrTypeOperator.SAFE_CAST) {
+                    val safe=Ident((e.operator==IrTypeOperator.SAFE_CAST).toString(),p)
+                    return Call(Selector(rt,"AsCharSequence",p),listOf(expr(arg)?:return null,nullable,safe),pos=p)
+                }
+            }
             // P-344: `x as T` that a dominating `x is T` guarantees ([GuaranteedCasts]) is the smart cast it is: the narrowed temporary, the binding of a type
             // switch or `x.(T)`, not the checked `rt.As[T](x, "T")`
             if (e.operator == IrTypeOperator.CAST && e in guaranteedCasts && smartCastable(e))
@@ -3002,7 +3596,12 @@ class IrToGo(
             if (TypeMapper.isOpt(e.typeOperand) && !TypeMapper.isOpt(arg.type) && e.operator == IrTypeOperator.IMPLICIT_CAST) return toOpt(arg, TypeMapper.optBase(e.typeOperand))
             when (e.operator) {
                 IrTypeOperator.IMPLICIT_COERCION_TO_UNIT -> return expr(arg)
-                IrTypeOperator.SAM_CONVERSION -> return classes.samConversion(e, expr(arg) ?: return null)
+                IrTypeOperator.SAM_CONVERSION -> {
+                    val cls = TypeMapper.goClass(e.typeOperand)
+                    if (kotlinGo && cls != null && GoStub.isFuncType(cls))
+                        return goCalls.callback(e, arg, GoStub.of(cls) ?: return null)
+                    return classes.samConversion(e, expr(arg) ?: return null)
+                }
                 IrTypeOperator.IMPLICIT_CAST, IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST, IrTypeOperator.INSTANCEOF, IrTypeOperator.NOT_INSTANCEOF -> {}
                 else -> { unsupported(e, typeOperatorProblem(e)); return null }
             }
@@ -3339,7 +3938,8 @@ class IrToGo(
             val to = BasicLit.string(TypeMapper.describe(target), p)
             // `null as T?`, `null as? T`: null of the result type; `null as T`: the NullPointerException of `rt.As`
             if (kind == ValueOperand.NULL) return if (safe || nullable) typedNil(target.makeNullable()) else Call(Selector(rt, "As"), listOf(Ident("nil", p), to), targs = listOf(goTarget), pos = p)
-            val x = expr(arg) ?: return null
+            val x = if (kotlinGo && literal && (TypeMapper.isAny(target) || TypeMapper.isNumber(target)))
+                exprAs(arg, target) ?: return null else expr(arg) ?: return null
             // P-352: `n as Number` (`as? Number`, `as Number?`) of a number is the value as an `any` (a box its value, or nil: null passes `as?` and `as Number?`);
             // of a Char, String, ... (or `as Number` of a null box) the rt cast that fails as Kotlin's does
             if (TypeMapper.isNumber(target)) {
@@ -3386,14 +3986,14 @@ class IrToGo(
             val valueToTypeParam = e.operator != IrTypeOperator.IMPLICIT_CAST && valueOperand(e.argument) != null && TypeMapper.isTypeParam(e.typeOperand)
             // P-207: an operand whose Go type is `any` is tested like an `Any`'s, whatever Kotlin type it stands for (`Comparable<*>`, the value type of a mixed literal):
             // a box stored there is its value since P-203, so the Go type assertion gives Kotlin's answer
-            if (!classOperand && !valueToTypeParam && !TypeMapper.isGoAny(operand) && !TypeMapper.isInterface(operand) && !TypeMapper.isTypeParam(operand) && !TypeMapper.isErased(operand)) return null
+            if (!classOperand && !valueToTypeParam && !(kotlinGo && TypeMapper.isRuntime(operand)) && !TypeMapper.isGoAny(operand) && !TypeMapper.isInterface(operand) && !TypeMapper.isTypeParam(operand) && !TypeMapper.isErased(operand)) return null
             if (e.operator != IrTypeOperator.IMPLICIT_CAST && e.typeOperand.isMarkedNullable()) return null
             val t = e.typeOperand
             // P-322: a Go error is never a Go class as the GoError around it ([goErrorProblem]: its `err` is)
             if (goErrorProblem(e) != null) return null
             val userTarget = TypeMapper.userClass(t)
             // P-235: a ByteArray target sees a Go `[]byte` as the `[]int8` view (`rt.Unbytes` before a Go assertion, [unbytesCall]; rt's tests and casts themselves)
-            val ok = structTarget(t) != null || TypeMapper.isPrimitive(t) || TypeMapper.isAny(t) || TypeMapper.isTypeParam(t) || TypeMapper.isException(t) || TypeMapper.isTuple(t) || (userTarget != null && userTarget.kind != ClassKind.ENUM_CLASS) || isByteArray(t) ||
+            val ok = kotlinGo && TypeMapper.isRuntime(t) || structTarget(t) != null || TypeMapper.isPrimitive(t) || TypeMapper.isAny(t) || TypeMapper.isTypeParam(t) || TypeMapper.isException(t) || TypeMapper.isTuple(t) || (userTarget != null && userTarget.kind != ClassKind.ENUM_CLASS) || isByteArray(t) ||
                 goTypeTarget(t) ||
                 (e.operator != IrTypeOperator.INSTANCEOF && e.operator != IrTypeOperator.NOT_INSTANCEOF && collectionCastTarget(t))
             return if (ok) TypeMapper.map(t)?.also { if (TypeMapper.isException(t)) imports.use(Templates.RT) } else null
@@ -3902,37 +4502,29 @@ class IrToGo(
             if ((stmts.lastOrNull() as? Return)?.results?.isEmpty() == true) stmts.removeAt(stmts.size - 1)
         }
 
-        /** The body of the deferred func that catches: `if _t := recover(); _t != nil { switch e := rt.ToThrowable(_t).(type) { case rt.A: ...; default: panic(_t) } }`. */
+        /** A deferred function recovers once. Dispatch one typed clause at a time in source order. */
         private fun catchHandler(t: IrTry, rt: Ident): GoStmt? {
             val p = pos(t)
-            val recovered = freshTemp()
-            // Go declares one binding for the whole switch: the one of the first catch that reads its parameter; another clause that reads its own copies it
-            // a clause whose Go type an earlier clause has is unreachable (the first match wins, and Go rejects a duplicate case): it is dropped
-            val seen = HashSet<GoType>()
-            val kept = ArrayList<IrCatch>()
-            for (c in t.catches) if (seen.add(goType(c, c.catchParameter.type) ?: return null)) kept += c
-            val bind = kept.firstOrNull { it.catchParameter.symbol in reads }?.let { local(it.catchParameter, it.catchParameter) }
-            val cases = ArrayList<TypeCase>()
-            for (c in kept) {
+            val recovered = Ident(freshTemp(), p)
+            val thrown = Ident(freshTemp(), p)
+            val subject = Call(Selector(rt, "ToThrowable"), listOf(recovered), pos = p)
+            val bind = Assign(listOf(thrown), ":=", listOf(subject), p)
+            var dispatch: GoStmt = Block(listOf(ExprStmt(Call(Ident("panic"), listOf(recovered), pos = p), p)), p)
+            for (c in t.catches.asReversed()) {
                 val cp = pos(c)
-                val stmts = ArrayList<GoStmt>()
-                if (c.catchParameter.symbol in reads) {
-                    val name = local(c.catchParameter, c.catchParameter) ?: return null
-                    if (name != bind) stmts += Assign(listOf(Ident(name, cp)), ":=", listOf(Ident(bind!!, cp)), cp)
-                }
-                stmts += block(c.result).stmts
-                dropTrailingReturn(stmts) // the type switch is the last thing the deferred func does
-                cases += TypeCase(listOf(goType(c, c.catchParameter.type) ?: return null), stmts)
+                val param = c.catchParameter
+                val e = if (param.symbol in reads) local(param, param) ?: return null else "_"
+                val ok = Ident(freshTemp(), cp)
+                val test = TypeAssert(thrown, goType(c, param.type) ?: return null, cp)
+                val init = Assign(listOf(Ident(e, cp), ok), ":=", listOf(test), cp)
+                val stmts = block(c.result).stmts.toMutableList()
+                dropTrailingReturn(stmts)
+                dispatch = If(init, ok, Block(stmts, cp), dispatch, cp)
             }
-            // `catch (e: Throwable)` catches everything: no clause can be left over
-            if (t.catches.none { TypeMapper.exceptionClass(it.catchParameter.type)?.let { c -> TypeMapper.exceptionName(c) } == "Throwable" }) {
-                cases += TypeCase(null, listOf(ExprStmt(Call(Ident("panic"), listOf(Ident(recovered, p)), pos = p), p)))
-            }
-            val subject = Call(Selector(rt, "ToThrowable"), listOf(Ident(recovered, p)), pos = p)
             return If(
-                init = Assign(listOf(Ident(recovered, p)), ":=", listOf(Call(Ident("recover"), pos = p)), p),
-                cond = Binary("!=", Ident(recovered, p), Ident("nil", p), p),
-                then = Block(listOf(TypeSwitch(bind = bind, x = subject, cases = cases, pos = p)), p),
+                init = Assign(listOf(recovered), ":=", listOf(Call(Ident("recover"), pos = p)), p),
+                cond = Binary("!=", recovered, Ident("nil", p), p),
+                then = Block(listOf(bind, dispatch), p),
                 pos = p,
             )
         }
@@ -4075,7 +4667,7 @@ class IrToGo(
                 return BasicLit(LitKind.INT, Operators.unsignedText(v), p)
             }
             return when (v) {
-                is String -> if (BasicLit.hasLoneSurrogate(v)) { unsupported(c, "string constant with a lone surrogate (not valid UTF-8; Go strings are UTF-8)"); null } else BasicLit.string(v, p)
+                is String -> if (!kotlinGo && BasicLit.hasLoneSurrogate(v)) { unsupported(c, "string constant with a lone surrogate (not valid UTF-8; Go strings are UTF-8)"); null } else BasicLit.string(v, p)
                 is Boolean -> Ident(v.toString(), p)
                 is Int -> number(v.toLong(), p)
                 is Long -> number(v, p)
@@ -4103,6 +4695,7 @@ class IrToGo(
                 v == '\n' -> "'\\n'"
                 v == '\r' -> "'\\r'"
                 v == '\t' -> "'\\t'"
+                v.isSurrogate() && kotlinGo -> return Conversion(GoType.Named(null,"rune"), BasicLit.int(v.code.toLong(),p),p)
                 v.isSurrogate() -> { unsupported(c, "surrogate Char constant (a Go rune is a whole code point)"); return null }
                 v.code < 0x20 || v.code == 0x7f -> "'\\x%02x'".format(v.code)
                 v.code < 0x7f -> "'$v'"
@@ -4308,6 +4901,17 @@ class IrToGo(
          */
         private fun zeroValue(c: IrCall, p: SourcePos?): GoExpr? {
             val t = c.typeArguments.singleOrNull() ?: run { unsupported(c, "zeroValue without its type argument"); return null }
+            if (kotlinGo && !t.isMarkedNullable() && TypeMapper.isCollection(t)) {
+                val carrier=(TypeMapper.map(t) as? GoType.Pointer)?.elem as? GoType.Named
+                val factory=when(carrier?.name) {
+                    "KList" -> "ListOf"
+                    "HashSet" -> "KotlinSetOf"
+                    "HashMap" -> "KotlinMapOf"
+                    else -> null
+                }
+                if (factory!=null && carrier!=null)
+                    return Call(Selector(Ident(imports.use(Templates.RT)),factory,p),targs=carrier.targs,pos=p)
+            }
             return when (val zero = ZeroValues.classify(t)) {
                 // an inline function that calls zeroValue twice (or two that call it) is reported once at the call site
                 is ZeroValues.Zero.Rejected -> { if (rejectedZeroValues.add("$p ${zero.why}")) unsupported(c, zero.why) else diagnostics.suppress(); null }
@@ -4327,7 +4931,7 @@ class IrToGo(
          */
         private fun escapingParameter(c: IrCall, operand: IrGetValue) {
             val param = operand.symbol.owner as? IrValueParameter ?: return
-            if (param.kind != IrParameterKind.Regular && param.kind != IrParameterKind.ExtensionReceiver) return
+            if (param.kind == IrParameterKind.DispatchReceiver) return
             val f = param.parent as? IrFunction ?: return
             if (f.isInline || c !in escaping.getOrPut(f) { PointerEscapes.of(f) } || !warnedEscapes.add(c)) return
             val what = if (param.kind == IrParameterKind.ExtensionReceiver) "the receiver" else "the parameter `${param.name.asString()}`"
@@ -4350,6 +4954,19 @@ class IrToGo(
          * the call as a statement).
          */
         private fun call(c: IrCall): GoExpr? {
+            val result = callValue(c) ?: return null
+            return markSuspend(c, result)
+        }
+
+        private fun markSuspend(c: IrCall, value: GoExpr): GoExpr {
+            if (!kotlinGo || !c.symbol.owner.isSuspend || value !is Call) return value
+            val at = value.args.indexOfFirst { it is Ident && it.name == GoNameRules.CTX }
+            if (at >= 0) return value.copy(suspension = at)
+            // Nullability/representation conversions may enclose the actual call.
+            return value.copy(args = value.args.map { if (it is Call && it.suspension < 0) markSuspend(c, it) else it })
+        }
+
+        private fun callValue(c: IrCall): GoExpr? {
             val shape = PairResults.of(c.symbol.owner)?.takeIf { rawPair !== c && !goCalls.handles(c.symbol.owner) } ?: return call0(c)
             val raw = call0(c) ?: return null
             return pairValue(c, shape, raw)
@@ -4381,10 +4998,98 @@ class IrToGo(
             return Call(Selector(Ident(imports.use(Templates.RT), p), name, p), listOf(raw), targs = targs, pos = p).also { pairWrappers += it }
         }
 
+        private fun enumIntrinsic(c: IrCall, name: String, p: SourcePos?,
+            type: IrType? = c.typeArguments.singleOrNull()): GoExpr? {
+            val owner=type?.classOrNull?.takeIf {it.isBound}?.owner
+            if (type==null || owner==null || owner.kind!=ClassKind.ENUM_CLASS) {
+                unsupported(c,"reified enum type of $name");return null
+            }
+            val label=if(name=="enumValueOf") c.arguments.singleOrNull()?.let {expr(it)} else null
+            if(TypeMapper.isRtEnum(type)) {
+                val q=Ident(imports.use(Templates.RT),p)
+                val entries=owner.declarations.filterIsInstance<org.jetbrains.kotlin.ir.declarations.IrEnumEntry>().map {
+                    Selector(q,TypeMapper.rtEnumEntryName(type,it.name.asString()),p)
+                }
+                val array=CompositeLit(GoType.Slice(TypeMapper.map(type)?:return null),entries,p)
+                if (name=="enumEntries") return Call(Selector(q,"EnumList",p),listOf(array),pos=p)
+                if (label==null) return arrayReference(c.type,array,p)
+                return Call(Selector(q,"EnumValueOf",p),listOf(
+                    BasicLit.string(owner.kotlinFqName.asString(),p),array,label),pos=p)
+            }
+            if(label!=null) {
+                val fn=names.enumValueOf(owner)?:run{unsupported(c,"missing enum name table for "+owner.name);return null}
+                return Call(QualifiedName.expr(fn,p),listOf(label),pos=p)
+            }
+            val entries=names.enumEntriesVar(owner)?:run {unsupported(c,"missing entries for "+owner.name);return null}
+            val values=classes.initializedEnum(owner, QualifiedName.expr(entries,p), p)
+            return if(name=="enumValues") arrayReference(c.type,Call(Selector(Ident(imports.use("slices")),"Clone"),listOf(values),pos=p),p)
+                   else Call(Selector(Ident(imports.use(Templates.RT)),"EnumList",p),listOf(values),pos=p)
+        }
+
         private fun call0(c: IrCall): GoExpr? {
             val callee = c.symbol.owner
+            if (kotlinGo && c.arguments.firstOrNull()?.type?.let(TypeMapper::isGoSlice) == true)
+                goSlices.member(c)?.let { return it }
             val p = pos(c)
             val args = c.arguments
+            if (kotlinGo && (callee.parent as? IrClass)?.kind == ClassKind.ANNOTATION_CLASS &&
+                callee.correspondingPropertySymbol != null && args.size == 1) {
+                val item = expr(args[0] ?: return null) ?: return null
+                val type = goType(c, c.type) ?: return null
+                val name = callee.correspondingPropertySymbol!!.owner.name.asString()
+                return Call(Selector(Ident(imports.use(Templates.RT)), "ReadAnnotation", p),
+                    listOf(item, BasicLit.string(name, p)), targs = listOf(type), pos = p)
+            }
+            if (kotlinGo && (callee.name.asString() != "enumEntries" || c.arguments.isEmpty()) &&
+                callee.name.asString() in setOf("enumValues","enumValueOf","enumEntries") &&
+                callee.kotlinFqName.asString() in setOf("kotlin.enumValues","kotlin.enumValueOf","kotlin.enums.enumEntries"))
+                return enumIntrinsic(c,callee.name.asString(),p)
+            if (kotlinGo && callee.name.asString() == "next" && args.size == 1 &&
+                args.firstOrNull()?.type?.let(TypeMapper::typeParameter)?.superTypes?.any { bound ->
+                    TypeMapper.isIterator(bound) && (bound as? IrSimpleType)?.arguments?.singleOrNull() is org.jetbrains.kotlin.ir.types.IrStarProjection
+                } == true) {
+                val iterator = expr(args.first() ?: return null) ?: return null
+                return Call(Selector(Ident(imports.use(Templates.RT)), "ErasedNext", p), listOf(iterator), pos=p)
+            }
+            // Runtime enums have no user package to emit the synthetic
+            // entries table into. Use the same table as enumEntries<E>().
+            if (kotlinGo) {
+                val owner = callee.parent as? IrClass
+                val receiverClass = owner?.kotlinFqName?.asString()
+                val member = callee.name.asString()
+                if (receiverClass == "kotlin.Enum") {
+                    val fn = when (member) {
+                        "<get-name>" -> "EnumName"
+                        "<get-ordinal>" -> "EnumOrdinal"
+                        "compareTo" -> "EnumCompare"
+                        "toString", "hashCode", "equals" -> return anyCall(c,callee,p)
+                        else -> null
+                    }
+                    if (fn != null) return Call(Selector(Ident(imports.use(Templates.RT)),fn,p),
+                        args.map { expr(it ?: return null) ?: return null },pos=p)
+                }
+                if (receiverClass == "kotlin.Unit" && member in setOf("toString","equals","hashCode"))
+                    return anyCall(c,callee,p)
+                if (receiverClass == "kotlin.String" && member in setOf("equals","toString") &&
+                    callee.parameters.size == (if (member == "equals") 2 else 1)) return anyCall(c,callee,p)
+                val type = owner?.takeIf { it.kind == ClassKind.ENUM_CLASS }?.defaultType
+                if (type != null && TypeMapper.isRtEnum(type)) {
+                    fun ordinal(index: Int) = args.getOrNull(index)?.let { expr(it) }?.let {
+                        Conversion(GoType.Named(null, "int"), it, p)
+                    }
+                    when (callee.name.asString()) {
+                        "<get-entries>" -> return enumIntrinsic(c, "enumEntries", p, type)
+                        "values" -> return enumIntrinsic(c, "enumValues", p, type)
+                        "valueOf" -> return enumIntrinsic(c, "enumValueOf", p, type)
+                        "<get-ordinal>" -> return ordinal(0)
+                        "<get-name>", "toString" -> return args.firstOrNull()?.let { expr(it) }?.let {
+                            Call(Selector(it, "String", p), pos=p)
+                        }
+                        "compareTo" -> return Binary("-", ordinal(0) ?: return null, ordinal(1) ?: return null, p)
+                        "equals", "hashCode" -> return anyCall(c, callee, p)
+                    }
+                }
+            }
             when (kotlinFunction(c)) {
                 "defer", "go", "send", "select" -> { unsupported(c, "`${callee.name}` used as a value (it is a statement, S5-05)"); return null }
                 "zeroValue" -> return zeroValue(c, p)
@@ -4393,6 +5098,23 @@ class IrToGo(
                 "ptr" -> {
                     val operand = args.singleOrNull()
                     if (operand !is IrGetValue) {
+                        if (kotlinGo && operand is IrCall) {
+                            if (Builtins.isElementRead(operand) && operand.arguments[0]?.type?.let(TypeMapper::isObjectList)==true) {
+                                val receiver=expr(operand.arguments[0]!!) ?:return null
+                                val index=expr(operand.arguments[1]!!) ?:return null
+                                return Call(Selector(receiver,"ElementAddress",p),listOf(index),pos=p)
+                            }
+                            if (isFieldRead(operand)) {
+                                val prop=operand.symbol.owner.correspondingPropertySymbol!!.owner
+                                val owner=prop.parent as? IrClass
+                                if (owner!=null && names.inCurrentPackage(owner) && !owner.isValue && !prop.isLateinit &&
+                                    !prop.isDelegated && !TypeMapper.isVolatile(prop.backingField) &&
+                                    !TypeMapper.isOpenClass(owner)) {
+                                    val field=classes.selector(operand.arguments[0],prop,operand)?:return null
+                                    if (field is Selector) return Unary("&",field,p)
+                                }
+                            }
+                        }
                         val addressable = (operand as? IrCall)?.takeIf { isFieldRead(it) || Builtins.isElementRead(it) }?.let { expr(it) }?.takeIf { it is Selector || it is Index }
                         // P-309: the argument of an inline function's parameter that `ReturnableBlocks` put here is reported as such
                         if (addressable == null) { InlinedPointers.message(c)?.let { problem(c, it); return null }; unsupported(c, "`ptr` of an expression that is not addressable (Go takes the address of a variable, a field of a class of the program or an element of a list or an array: `ptr(x)`, `ptr(p.field)`, `ptr(xs[i])`; S5-05)"); return null }
@@ -4402,24 +5124,47 @@ class IrToGo(
                 }
             }
             // P-146 (Q493): `a.slice(1..2)` / `a.slice(0 until n)` read the two bounds of the range written at the call (a range is no value): `rt.SliceRange(a, 1, 2)`
-            if (callee.name.asString() == "slice" && args.size == 2 && (callee.parent as? IrPackageFragment)?.packageFqName?.asString() == "kotlin" &&
+            if (callee.name.asString() in setOf("slice", "sliceArray") && args.size == 2 &&
+                (callee.parent as? IrPackageFragment)?.packageFqName?.asString() in setOf("kotlin","kotlin.collections") &&
+                args[0]?.type?.classFqName?.asString()?.let(Builtins::isArrayClass)==true &&
                 TypeMapper.fqName(args[1]?.type ?: return null) == "kotlin.ranges.IntRange") {
-                val range = args[1]?.let { simpleRange(it) } ?: run { unsupported(c, "slice() of a range that is not written `a..b`, `a until b` or `a..<b` at the call (a range is not a value; write the bounds, or use `drop` / `take`)"); return null }
-                val recv = expr(args[0] ?: return null) ?: return null
-                val first = expr(range.first) ?: return null
-                val last = expr(range.last) ?: return null
-                return Call(Selector(Ident(imports.use(Templates.RT)), if (range.exclusive) "SliceRangeUntil" else "SliceRange"), listOf(recv, first, last), pos = p)
+                val rt=Ident(imports.use(Templates.RT))
+                val range=args[1]?.let {simpleRange(it)}
+                val source = args[0] ?: return null
+                val recv = arrayValues(source.type,expr(source) ?: return null,p)
+                val values = if (range==null) {
+                    Call(Selector(rt,"SliceProgression",p),listOf(recv,expr(args[1] ?: return null) ?: return null),pos=p)
+                } else {
+                    val first=expr(range.first) ?: return null
+                    val last=expr(range.last) ?: return null
+                    Call(Selector(rt,if (range.exclusive) "SliceRangeUntil" else "SliceRange",p),listOf(recv,first,last),pos=p)
+                }
+                return if (TypeMapper.isObjectList(c.type)) Call(Selector(rt,"ListFrom",p),listOf(values),pos=p)
+                    else arrayReference(c.type,values,p)
             }
             // P-06: `(a..b).asSequence()` / `(a until b).asSequence()` read the range expression (a range is no value): `rt.SeqRange(a, b)`
             if (callee.name.asString() == "asSequence" && args.size == 1 && (callee.parent as? IrPackageFragment)?.packageFqName?.asString() == "kotlin.sequences" &&
                 TypeMapper.fqName(args[0]?.type ?: return null).let { it == "kotlin.ranges.IntRange" || it == "kotlin.ranges.LongRange" }) {
-                val range = args[0]?.let { simpleRange(it) } ?: run { unsupported(c, "asSequence() of a range that is not written `a..b`, `a until b` or `a..<b` (a range is not a value; for `step` and `downTo` use a loop)"); return null }
+                val range = args[0]?.let { simpleRange(it) } ?: return sequenceValue(c,
+                    Call(Selector(expr(args[0] ?: return null) ?: return null,"All",p),pos=p), p)
                 // an untyped constant bound of a `Long` range is typed, so that the Go function is instantiated with int64
                 val bounds = listOf(range.first, range.last).map { b -> (expr(b) ?: return null).let { g -> if (TypeMapper.fqName(b.type) == "kotlin.Long" && !GoTyping.isTyped(g)) Conversion(GoType.Named(null, "int64"), g, p) else g } }
-                return Call(Selector(Ident(imports.use(Templates.RT)), if (range.exclusive) "SeqRangeUntil" else "SeqRange"), bounds, pos = p)
+                val factory = if (range.exclusive) "SeqRangeUntil" else "SeqRange"
+                return sequenceValue(c, Call(Selector(Ident(imports.use(Templates.RT)), factory), bounds, pos=p), p)
             }
             radixConstant(c)?.let { return it }
-            if (callee.name.asString() == "<get-simpleName>" && (callee.parent as? IrClass)?.kotlinFqName?.asString() == "kotlin.reflect.KClass") return classSimpleName(c, p)
+            if (kotlinGo && callee.name.asString()=="<get-name>" && (callee.parent as? IrClass)?.kotlinFqName?.asString()?.startsWith("kotlin.reflect.")==true) {
+                val r=c.arguments.firstOrNull()
+                val decl=when(r) {
+                    is IrRichFunctionReference -> r.reflectionTargetSymbol?.owner as? IrSimpleFunction
+                    is IrFunctionReference -> r.symbol.owner as? IrSimpleFunction
+                    else -> null
+                }
+                if (decl!=null) return BasicLit.string(decl.name.asString(),p)
+            }
+            if (kotlinGo && callee.name.asString() in setOf("typeOf","typeToken") && callee.kotlinFqName.asString() in setOf("kotlin.reflect.typeOf","kotlin.reflect.typeToken"))
+                return reflection.type(c.typeArguments.single() ?: return null,p)
+            if (!kotlinGo && callee.name.asString() == "<get-simpleName>" && (callee.parent as? IrClass)?.kotlinFqName?.asString() == "kotlin.reflect.KClass") return classSimpleName(c, p)
             indentConstant(c)?.let { return it }
             // `m.entries` of a map of data class keys: the entries hold the instances, not the key structs (P-18)
             if (callee.name.asString() == "<get-entries>" && args.size == 1 && (args[0]?.type?.let { keyedCollection(it) }) != null) {
@@ -4434,6 +5179,16 @@ class IrToGo(
             // P-345: the Go interface method on a receiver of a Kotlin type that has its twin (`t.write(p)` of a `T : BufWriter`) is the twin's call
             classes.twinTarget(c)?.let { return classes.twinCall(c, it) }
             // a function, method or field of a Go binding stub (S5-07)
+            // Waiting for a native group in the event loop can block the
+            // Kotlin producer that its Go workers are consuming. The native
+            // group exposes an asynchronous completion event for this edge.
+            if (kotlinGo && (currentFn as? IrSimpleFunction)?.isSuspend==true &&
+                (callee.parent as? IrClass)?.kotlinFqName?.asString()=="gokotlin.concurrent.Group" &&
+                callee.name.asString() in setOf("wait","release")) {
+                val group=expr(c.arguments[0] ?:return null) ?:return null
+                val report=Ident((callee.name.asString()=="wait").toString(),p)
+                return Call(Selector(group,"WaitFrame",p),listOf(suspendContext(c),report),suspension=0,pos=p)
+            }
             if (goCalls.handles(callee)) return goCalls.call(c, callee)
             // P-240 (GK-091): `x.toString()` of a Go type is its `String() string` method (`fmt.Stringer`), with a value or a pointer receiver
             goToString(callee)?.let { type ->
@@ -4444,24 +5199,89 @@ class IrToGo(
                 return goCalls.stringCall(c, m)
             }
             classes.isInitializedCall(c)?.let { return it }
+            if (kotlinGo) callee.correspondingPropertySymbol?.owner?.let { property ->
+                if (property.isDelegated && property.getter === callee &&
+                    property.backingField?.type?.let(TypeMapper::isLazy) == true)
+                    classes.lazyCompanionRead(property,c)?.let { return it }
+            }
             classes.companionMemberCall(c)?.let { return it }
             // a member that a user class inherits from a stdlib exception (`e.message`) is the stdlib's own intrinsic
-            if (classes.isMember(callee) && !(callee.isFakeOverride && Builtins.intrinsic(callee) != null)) return classes.call(c)
+            if (classes.isMember(callee) && !(callee.isFakeOverride && Builtins.intrinsic(callee) != null)) {
+                val value = classes.call(c) ?: return null
+                return if (callee.name.asString() == "values" && (callee.parent as? IrClass)?.kind==ClassKind.ENUM_CLASS)
+                    arrayReference(c.type,value,p) else value
+            }
             if (callee.name.asString() == "CHECK_NOT_NULL" && (callee.parent as? IrPackageFragment)?.packageFqName?.asString() == "kotlin.internal.ir") return notNull(c)
             if (callee.name.asString() == "noWhenBranchMatchedException" && (callee.parent as? IrPackageFragment)?.packageFqName?.asString() == "kotlin.internal.ir") return noWhenBranchMatched(p)
-            if (c.superQualifierSymbol != null) { unsupported(c, "super call `super.${callee.name}()` of a member outside of the user's code (toString / equals / hashCode are S3-12)"); return null }
+            if (kotlinGo && c.superQualifierSymbol?.owner?.kotlinFqName?.asString() == "kotlin.Any") {
+                val operation = when (callee.name.asString()) {
+                    "equals" -> "SameReference"
+                    "hashCode" -> "IdentityHash"
+                    "toString" -> "IdentityText"
+                    else -> null
+                }
+                if (operation != null) {
+                    val operands = args.map { v -> expr(v ?: return null) ?: return null }
+                    return Call(Selector(Ident(imports.use(Templates.RT)), operation, p), operands, pos=p)
+                }
+            }
+            if (c.superQualifierSymbol != null && !(kotlinGo && (CollectionBases.bulkMember(callee)!=null ||
+                    c.superQualifierSymbol?.owner?.kotlinFqName?.asString()?.removePrefix("kotlin.collections.") in TypeMapper.HASH_IMPLEMENTATIONS))) { unsupported(c, "super call `super.${callee.name}()` of a member outside of the user's code (toString / equals / hashCode are S3-12)"); return null }
+            if (kotlinGo && callee.parameters.size == 1 && callee.name.asString() in setOf("toString", "hashCode") &&
+                args.singleOrNull()?.type?.classFqName?.asString()?.let(Builtins::isArrayClass)==true) {
+                val value = expr(args.single() ?: return null) ?: return null
+                val method = if (callee.name.asString() == "toString") "ArrayObjectText" else "ObjectHash"
+                return Call(Selector(Ident(imports.use(Templates.RT)), method, p), listOf(value), pos=p)
+            }
             if (StdlibMembers.isAnyMember(callee)) return anyCall(c, callee, p)
+            // A bound runtime class can inherit Any without redeclaring
+            // its members, for example MatchResult and MatchGroupCollection.
+            if (kotlinGo && callee.name.asString() in setOf("equals", "toString", "hashCode") &&
+                (callee.parent as? IrClass)?.let { TypeMapper.isRuntime(it.defaultType) } == true &&
+                Builtins.intrinsic(callee) == null)
+                return anyCall(c, callee, p)
+            if (kotlinGo && callee.name.asString() in setOf("equals","toString","hashCode") &&
+                (callee.parent as? IrClass)?.kotlinFqName?.asString()?.let {
+                    it.startsWith("kotlin.coroutines.") || it.startsWith("kotlinx.coroutines.") || it.startsWith("kotlin.properties.")
+                }==true) return anyCall(c,callee,p)
+            // Exceptions inherit the rest of Any as well. Their identity
+            // hash must agree with the same cause stored in a result.
+            if (kotlinGo && callee.isFakeOverride && callee.name.asString() in setOf("hashCode", "equals") &&
+                c.arguments.firstOrNull()?.type?.let(TypeMapper::isException) == true &&
+                StdlibMembers.overridesAny(callee)) return anyCall(c,callee,p)
             // P-318 (RW-05): `e.toString()` of a stdlib exception (a fake override of `Any.toString` in the exception class) is what a template prints: `Kind: message`, rt.ToString
             if (callee.name.asString() == "toString" && callee.isFakeOverride && callee.parameters.all { it.kind == IrParameterKind.DispatchReceiver } &&
                 c.arguments.getOrNull(0)?.type?.let { TypeMapper.isException(it) } == true && StdlibMembers.overridesAny(callee)) return anyCall(c, callee, p)
             // `xs.toString()`, `xs.hashCode()`, `xs.equals(ys)` of a collection: a fake override of the member of `Any`, structural at run time (P-10, Q169);
+            if (kotlinGo && (callee.parent as? IrClass)?.kotlinFqName?.asString() in
+                TypeMapper.RANGE_INTERFACES + setOf("kotlin.CharSequence","kotlin.text.Appendable","kotlin.Lazy","kotlin.reflect.KClassifier",
+                    "kotlin.Comparable", "kotlin.sequences.Sequence", "kotlin.time.Duration", "kotlin.text.StringBuilder") &&
+                callee.name.asString() in setOf("toString", "equals", "hashCode") &&
+                callee.parameters.size == (if (callee.name.asString() == "equals") 2 else 1))
+                return anyCall(c,callee,p)
             // `p.hashCode()` / `p.equals(q)` of a Pair / Triple too: the methods of rt's tuples, by components (P-195); `Color.entries.toString()` is a list's (P-256, Q608);
             // `n.toString()` / `hashCode()` / `equals(m)` of a `Number` (an `any`, P-352) those of the value it holds
             if (callee.isFakeOverride && (callee.parent as? IrClass)?.kotlinFqName?.asString()?.let { it.startsWith("kotlin.collections.") || it == "kotlin.Pair" || it == "kotlin.Triple" || it == "kotlin.enums.EnumEntries" || it == "kotlin.Number" } == true &&
                 StdlibMembers.overridesAny(callee)) return anyCall(c, callee, p)
+            if (kotlinGo && callee.name.asString() in setOf("iterator","listIterator") &&
+                (callee.parent as? IrClass)?.kotlinFqName?.asString()?.startsWith("kotlin.collections.")==true &&
+                c.type.classFqName?.asString() in setOf("kotlin.collections.ListIterator","kotlin.collections.MutableIterator","kotlin.collections.MutableListIterator")) {
+                val source=c.arguments.firstOrNull() ?:return null
+                val carrier=(TypeMapper.map(c.type) as? GoType.Pointer)?.elem as? GoType.Named ?: return null
+                val receiver=if(source is IrGetValue && lists.isPrivate(source.symbol))
+                    wholeRead(source)?.let { Unary("&",it,p) } else expr(source)
+                val index=c.arguments.getOrNull(1)?.let { expr(it) ?: return null } ?: BasicLit.int(0,p)
+                val method = if (callee.name.asString() == "listIterator") "ListIteratorAt" else "ListCursor"
+                return Call(Selector(Ident(imports.use(Templates.RT)), method,p),
+                    listOf(receiver ?: return null,index),targs=carrier.targs,pos=p)
+            }
             // `it.hasNext()` on a receiver of the library type Iterator / Iterable (S3-19): the Go method of the rt interface
             StdlibMembers.libraryIteratorName(callee)?.let { name ->
                 val recv = expr(c.arguments[0] ?: return null) ?: return null
+                if (kotlinGo && name == "Iterator") {
+                    val type = (TypeMapper.map(c.type) as? GoType.Named)?.targs?.singleOrNull()
+                    if (type!=null) return collectionAccess("IteratorOf", listOf(recv), listOf(type), p)
+                }
                 return Call(Selector(recv, name, p), emptyList(), pos = p)
             }
             // `r.close()` on a receiver of the library type AutoCloseable / Closeable (S4-04): the Go method of the rt interface
@@ -4472,9 +5292,15 @@ class IrToGo(
             // `cmp.compare(a, b)` on a receiver of the library type Comparator (P-129): the Go method of the rt interface
             StdlibMembers.libraryComparatorName(callee)?.let { name ->
                 val recv = expr(c.arguments[0] ?: return null) ?: return null
-                return Call(Selector(recv, name, p), args.drop(1).map { expr(it ?: return null) ?: return null }, pos = p)
+                val element=((c.arguments[0]?.type as? IrSimpleType)?.arguments?.singleOrNull() as? IrTypeProjection)?.type
+                return Call(Selector(recv, name, p), args.drop(1).map { exprAs(it ?: return null,element) ?: return null }, pos = p)
             }
-            if (isTypeParamCompare(c)) return compareCall(c)
+            if (isTypeParamCompare(c) || (kotlinGo && isPrimitiveComparableCompare(c))) return compareCall(c)
+            if (kotlinGo && callee.name.asString() == "compareTo" &&
+                (callee.parent as? IrClass)?.kotlinFqName?.asString()=="kotlin.Comparable" && c.arguments.size==2) {
+                return Call(Selector(Ident(imports.use(Templates.RT)), "CompareValues", p),
+                    c.arguments.map { expr(it ?: return null) ?: return null }, pos=p)
+            }
             return when (val kind = Builtins.classify(callee, args.size)) {
                 is CalleeKind.Operator -> operator(c, kind, p)
                 is CalleeKind.Primitive -> primitive(c, kind, p)
@@ -4495,12 +5321,17 @@ class IrToGo(
                 }
                 is CalleeKind.StringPlus -> stringConcat(c, p)
                 is CalleeKind.ArrayFactory -> {
-                    val type = TypeMapper.map(c.type) as? GoType.Slice ?: run { unsupported(c, "array of ${TypeMapper.describe(c.type)}"); return null }
-                    sliceOf(args.singleOrNull() as? IrVararg, type, p)
+                    val type = TypeMapper.arraySlice(c.type) ?: run { unsupported(c, "array of ${TypeMapper.describe(c.type)}"); return null }
+                    val elements=args.singleOrNull() as? IrVararg
+                    val slice=sliceOf(elements,type,p) ?:return null
+                    if (TypeMapper.isReferenceArray(c.type)) arrayReference(c.type,slice,p)
+                    else if(kotlinGo && (elements==null || elements.elements.none { it !is IrSpreadElement } || type.elem is GoType.Struct))
+                        Call(Selector(Ident(imports.use(Templates.RT)),"OwnedArray",p),listOf(slice),pos=p)
+                    else slice
                 }
                 is CalleeKind.ArrayOp -> arrayOp(c, kind, p)
                 is CalleeKind.PropertyRead -> classes.lazyCompanionRead(kind.property, c) ?: propertyName(c, kind.property)?.let { n ->
-                    if (isTopLevelLateinit(kind.property)) lateinitCall(QualifiedName.expr(n, p), "Get", listOf(BasicLit.string(kind.property.name.asString(), p)), p) else QualifiedName.expr(n, p)
+                    if (isTopLevelLateinit(kind.property)) lateinitCall(QualifiedName.expr(n, p), "Get", listOf(BasicLit.string(kind.property.name.asString(), p)), p) else classes.fieldLoad(kind.property.backingField,QualifiedName.expr(n,p),p)
                 }
                 is CalleeKind.PropertyWrite -> { unsupported(c, "assignment to ${kind.property.name} used as a value"); null }
                 is CalleeKind.Unsupported -> { unsupported(c, kind.what); null }
@@ -4509,12 +5340,352 @@ class IrToGo(
 
         // ------------------------------------------------------------ @GoIntrinsic (S2-06)
 
+        private fun kotlinGoCall(name: String, c: IrCall, p: SourcePos?): GoExpr? {
+            val operands = c.arguments.map { a ->
+                val value = a ?: return null
+                Operand(expr(value) ?: return null, TypeMapper.fqName(value.type), value is IrConst, value is IrConst || value is IrGetValue)
+            }
+            return KotlinGoPrimitives.call(name, operands, p, imports)
+        }
+
+        /**
+         * Mixed spreads need a typed slice instead of one operand per hole.
+         * Reuse normal vararg lowering to preserve expression order, boxing,
+         * widening and the independence of the factory result from its inputs.
+         */
+        private fun spreadFactory(c: IrCall, callee: IrFunction, p: SourcePos?): GoExpr? {
+            val values = c.arguments.singleOrNull() as? IrVararg ?: return null
+            if (values.elements.none { it is IrSpreadElement }) return null
+            val factory = when (callee.kotlinFqName.asString()) {
+                "kotlin.collections.listOf", "kotlin.collections.mutableListOf", "kotlin.collections.arrayListOf" -> "ListFrom"
+                "kotlin.collections.setOf", "kotlin.collections.mutableSetOf", "kotlin.collections.hashSetOf" -> "HashSetOf"
+                "kotlin.collections.mapOf", "kotlin.collections.mutableMapOf" -> "HashMapFromPairs"
+                "kotlin.sequences.sequenceOf" -> "Values"
+                "kotlinx.coroutines.joinAll" -> "JoinAll"
+                "kotlinx.coroutines.awaitAll" -> "AwaitKList"
+                else -> return null
+            }
+            val element = if (factory in setOf("ListFrom", "HashSetOf", "Values"))
+                c.typeArguments.singleOrNull() ?: values.varargElementType else values.varargElementType
+            val type = GoType.Slice(goType(values, element) ?: return null)
+            val data = sliceOf(values, type, p, element) ?: return null
+            val pkg = if (factory == "Values") "slices" else Templates.RT
+            val operation = when (callee.name.asString()) {
+                "listOf" -> "ListFromSpread"
+                "mutableListOf", "arrayListOf" -> "OwnedArrayList"
+                "setOf" -> "KotlinReadOnlySetOf"
+                "mutableSetOf" -> "KotlinSetOf"
+                "hashSetOf" -> "KotlinHashSetOf"
+                "mapOf" -> "KotlinReadOnlyMapFromPairs"
+                else -> factory
+            }
+            val target = Selector(Ident(imports.use(pkg)), operation, p)
+            val async = factory == "JoinAll" || factory == "AwaitKList"
+            val args = if (async) listOf(suspendContext(c), data) else listOf(data)
+            return Call(target, args, ellipsis = async || factory == "HashSetOf", pos = p)
+        }
+
+        private fun arrayTag(t: IrType, p: SourcePos?) =
+            gokotlin.backend.codegen.ArrayBoundary.componentTag(t, imports.use(Templates.RT), p)
+
+        private fun arrayReference(t: IrType, elements: GoExpr, p: SourcePos?): GoExpr =
+            if (TypeMapper.isReferenceArray(t))
+                Call(Selector(Ident(imports.use(Templates.RT)), "ReferenceArray", p), listOf(elements) + arrayTag(t,p), pos=p)
+            else elements
+
+        private fun arrayValues(t: IrType, array: GoExpr, p: SourcePos?): GoExpr =
+            if (TypeMapper.isReferenceArray(t)) Call(Selector(array,"Values",p),pos=p) else array
+
+        private fun referenceArrayIntrinsic(c: IrCall, callee: IrFunction, p: SourcePos?): GoExpr? {
+            val member = callee.name.asString()
+            val source = c.arguments.firstOrNull() ?: return null
+            val owner = (callee.parent as? IrClass)?.kotlinFqName?.asString()
+            fun rt(name:String) = Selector(Ident(imports.use(Templates.RT)),name,p)
+            // A Kotlin class inheriting AbstractList.toArray can have a fake
+            // override owned by the user class. Resolve its collection base
+            // before lowering the destination array.
+            if (c.arguments.size == 2 && TypeMapper.isReferenceArray(c.type) &&
+                (CollectionBases.bulkMember(callee) == "CollectionArrayInto" ||
+                    member == "testToArray" && owner?.startsWith("kotlin.collections.") == true)) {
+                val raw = expr(source) ?: return null
+                val collection = CollectionBases.field(source.type)?.let { Selector(raw,it,p) } ?: raw
+                val dest = expr(c.arguments[1] ?: return null) ?: return null
+                return Call(rt("CollectionReferenceArrayInto"),listOf(collection,dest),pos=p)
+            }
+            if (callee.kotlinFqName.asString()=="kotlin.enums.enumEntries" &&
+                FuncTypes.isPlainFunctionType(source.type)) {
+                val factory = expr(source) ?: return null
+                val elements = Call(Selector(Call(factory,pos=p),"Values",p),pos=p)
+                return Call(rt("EnumList"),listOf(elements),pos=p)
+            }
+            if (!TypeMapper.isReferenceArray(source.type)) return null
+            if (member=="iterator" && owner=="kotlin.Array")
+                return expr(source)?.let { Call(Selector(it,"Iterator",p),pos=p) }
+            if (member=="asSequence" && c.arguments.size==1)
+                return expr(source)?.let { Call(rt("KSeqOfIterable"),listOf(it),pos=p) }
+            // Mutating a projected array via Values() would change a temporary
+            // slice. Preserve the receiver for permutations and typed copies.
+            if (callee.kotlinFqName.asString().startsWith("kotlin.collections.")) {
+                val method = when (member) {
+                    "sortWith" -> "SortReferenceArrayWith"
+                    "sortedArrayWith" -> "SortedReferenceArrayWith"
+                    "reverse" -> "Reverse"
+                    "shuffle" -> "Shuffle"
+                    "sort", "sortDescending" -> "Sort"
+                    "copyOf", "copyOfRange" -> "Copy"
+                    "reversedArray" -> "Reversed"
+                    "sortedArray", "sortedArrayDescending" -> "Sorted"
+                    else -> null
+                }
+                if (method != null) {
+                    val receiver = expr(source) ?: return null
+                    val args = c.arguments.drop(1).map { expr(it ?: return null) ?: return null }.toMutableList()
+                    if (member == "sortWith" || member == "sortedArrayWith")
+                        return Call(rt(method), listOf(receiver) + args, pos=p)
+                    if (method == "Sort" || method == "Sorted") args.add(0, Ident(member.endsWith("Descending").toString(), p))
+                    if (method == "Shuffle" && args.isEmpty()) args.add(rt("DefaultRandom"))
+                    return Call(Selector(receiver, method, p), args, pos=p)
+                }
+            }
+            val name = when (member) {
+                "arrayCopyInto" -> "CopyReferenceArray"
+                "contentToString" -> "ReferenceArrayText"
+                "contentHashCode" -> "ReferenceArrayHash"
+                "contentEquals" -> "ReferenceArrayEqual"
+                "contentDeepToString" -> "ArrayDeepText"
+                "contentDeepEquals" -> "ReferenceArrayDeepEqual"
+                "contentDeepHashCode" -> "ReferenceArrayDeepHash"
+                else -> return null
+            }
+            return Call(rt(name), c.arguments.map { expr(it ?: return null) ?: return null }, pos=p)
+        }
+
+        private fun sequenceValue(c: IrCall, value: GoExpr, p: SourcePos?): GoExpr {
+            if (!TypeMapper.isReferenceSequence(c.type)) return value
+            val sequence = (TypeMapper.map(c.type) as? GoType.Pointer)?.elem as? GoType.Named
+            val element = sequence?.targs?.singleOrNull() ?: GoType.Any()
+            return Call(Selector(Ident(imports.use(Templates.RT)), "ReferenceSequence", p),
+                listOf(value), targs = listOf(element), pos = p)
+        }
+
+        private fun hashOperation(c: IrCall, callee: IrFunction, p: SourcePos?): GoExpr? {
+            val member = callee.name.asString()
+            val base = c.superQualifierSymbol?.owner?.kotlinFqName?.asString()?.removePrefix("kotlin.collections.") in TypeMapper.HASH_IMPLEMENTATIONS
+            if (!base && member != "put" && member != "remove") return null
+            val cls = callee.parent as? IrClass ?: return null
+            val owner = cls.kotlinFqName.asString().removePrefix("kotlin.collections.")
+            if (!base && owner !in setOf("MutableMap","AbstractMutableMap","HashMap","LinkedHashMap") &&
+                (callee as? IrSimpleFunction)?.isFakeOverride != true) return null
+            val source = c.arguments.firstOrNull() ?: return null
+            val field = CollectionBases.field(source.type)
+            val map = TypeMapper.isMap(source.type) || field == "HashMap"
+            if (!map && !base) return null
+            val runtime = when {
+                member == "put" && c.arguments.size == 3 && map -> "HashPut"
+                member == "remove" && c.arguments.size == 2 && map -> "HashRemove"
+                base && member == "get" && map -> "HashBaseGet"
+                else -> null
+            }
+            val method = if (!base || runtime != null) null else when (member) {
+                "contains", "containsKey" -> "BaseHas"
+                "add" -> "BaseAdd"
+                "remove" -> "BaseRemove"
+                "clear" -> "BaseClear"
+                "<get-size>" -> "BaseLen"
+                else -> return null
+            }
+            if (runtime == null && method == null) return null
+            val raw = expr(source) ?: return null
+            val storage = if (field == null) raw else Selector(raw,field,p)
+            val table = if (field == null) source.type else {
+                val parent = TypeMapper.userClass(source.type)?.let(CollectionBases::base)?.classOrNull?.owner
+                parent?.let { generics.supertypeOf(source.type.makeNotNull(),it) }
+            }
+            val args = c.arguments.drop(1).mapIndexed { index, arg ->
+                val expected = table?.let { typeArgOf(it,index) }
+                val value = arg ?: return null
+                if (expected != null && !TypeMapper.isTypeParam(expected)) exprAs(value,expected) ?: return null
+                else expr(value) ?: return null
+            }
+            if (method!=null) return Call(Selector(storage,method,p),args,pos=p)
+            val opt = TypeMapper.isOpt(c.type)
+            val name = checkNotNull(runtime) + if (opt) "Opt" else ""
+            // Go cannot always infer K and V from a concrete value going
+            // into Map<Any, Any> (one example is a self-referential map).
+            // Use the receiver's instantiation, including a generic subclass.
+            val carrier = (table?.let(TypeMapper::map) as? GoType.Pointer)?.elem as? GoType.Named
+            val result = if (opt) emptyList() else listOf(goType(c,c.type) ?: return null)
+            val types = result + carrier?.takeIf { it.name=="HashMap" }?.targs.orEmpty()
+            val arguments = listOf(storage) + args + if (member == "get") emptyList() else listOf(Ident(base.toString(),p))
+            return Call(Selector(Ident(imports.use(Templates.RT)),name,p),arguments,targs=types,pos=p)
+        }
+
         /** The value of an intrinsic call (S2-06); a statement template (`into`) is only valid as a statement, see [intrinsicStatement]. */
         private fun intrinsicCall(c: IrCall, callee: IrFunction, spec: IntrinsicSpec, p: SourcePos?): GoExpr? {
+            // Embed the same profile that selected the source files before
+            // FIR. API-specific decisions stay in the Kotlin library.
+            if (kotlinGo && callee.name.asString() == "legacyCoroutineApi" &&
+                callee.kotlinFqName.asString() == "kotlinx.coroutines.legacyCoroutineApi") {
+                return Ident(gokotlin.frontend.StdlibSources.legacyCoroutines.toString(), p)
+            }
+            if (kotlinGo) hashOperation(c,callee,p)?.let { return it }
+            if (kotlinGo) referenceArrayIntrinsic(c,callee,p)?.let { return it }
+            if (kotlinGo && ((callee.parent as? IrClass)?.kotlinFqName?.asString() == "kotlin.collections.Map.Entry" ||
+                    callee.kotlinFqName.asString() in setOf("kotlin.collections.component1", "kotlin.collections.component2") &&
+                    callee.parameters.firstOrNull()?.type?.let(TypeMapper::isEntry) == true)) {
+                val key = callee.name.asString() in setOf("<get-key>", "component1")
+                if (key || callee.name.asString() in setOf("<get-value>", "component2")) {
+                    val item = expr(c.arguments.singleOrNull() ?: return null) ?: return null
+                    return Call(Selector(item, if (key) "CurrentKey" else "Current", p),pos=p)
+                }
+            }
+            if (kotlinGo && callee.kotlinFqName.asString() == "kotlin.collections.mapEntry") {
+                val type = TypeMapper.map(c.type) as? GoType.Named ?: return null
+                val values = c.arguments.mapIndexed { i, arg -> exprAs(arg ?: return null, typeArgOf(c.type,i)) ?: return null }
+                return Call(Selector(Ident(imports.use(Templates.RT)), "ReadEntryOf",p),values,targs=type.targs,pos=p)
+            }
+            if (kotlinGo && callee.name.asString() == "toTypedArray" && c.arguments.size == 1) {
+                val source = c.arguments[0] ?: return null
+                val field = CollectionBases.field(source.type)
+                if (field in setOf("AbstractCollection","KList","HashSet") || TypeMapper.isAbstractCollection(source.type)) {
+                    val value = expr(source) ?: return null
+                    val items = if (field == null) value else Selector(value,field,p)
+                    val item = TypeMapper.arraySlice(c.type)?.elem ?: return null
+                    return arrayReference(c.type,Call(Selector(Ident(imports.use(Templates.RT)), "CollectionCopyArray", p),
+                        listOf(items), targs=listOf(item), pos=p),p)
+                }
+            }
+            if (kotlinGo) spreadFactory(c, callee, p)?.let { return sequenceValue(c, it, p) }
+            if (kotlinGo && callee.parent is IrPackageFragment &&
+                c.arguments.size == 2 && spec.target.contains(".Projected")) {
+                val operation = when (callee.name.asString()) {
+                    "containsAll" -> "ProjectedContainsAll"
+                    "removeAll" -> "ProjectedRemoveAll"
+                    "retainAll" -> "ProjectedRetainAll"
+                    "remove" -> "ProjectedRemoveElement".takeIf { spec.target.contains(".ProjectedRemoveElement(") }
+                    else -> null
+                }
+                if (operation != null) {
+                    val inputs = c.arguments.mapIndexed { index, value ->
+                        val a = value ?: return null
+                        val raw = expr(a) ?: return null
+                        when {
+                            index == 1 && operation == "ProjectedRemoveElement" -> raw
+                            TypeMapper.isUnsignedArray(a.type) -> asUnsignedCollection(raw, a)
+                            else -> CollectionBases.field(a.type)?.let { Selector(raw,it,p) } ?: raw
+                        }
+                    }
+                    return Call(Selector(Ident(imports.use(Templates.RT)), operation, p), inputs, pos=p)
+                }
+            }
+            // Inlining can widen a map's value to the fallback type.
+            // e.g. mapOf(1 to null).getOrElse(1) { "x" } has String?
+            // result but an erased Nothing? value in the backing map.
+            val mapReceiver = c.arguments.firstOrNull()?.type?.takeIf { kotlinGo && TypeMapper.isMap(it) }
+            val mapValue = mapReceiver?.let { typeArgOf(it,1) }
+            if (mapReceiver != null && callee.name.asString() == "withDefault" && TypeMapper.isMap(c.type)) {
+                val base = expr(c.arguments[0] ?: return null) ?: return null
+                val projected = if (hashNeedsView(mapReceiver,c.type)) hashView(base,c.type,c) else base
+                val callback = expr(c.arguments[1] ?: return null) ?: return null
+                return Call(Selector(projected,"WithDefault",p),listOf(callback),pos=p)
+            }
+            val widenLookup = mapValue != null && callee.name.asString() == "get" &&
+                !TypeMapper.isOpt(c.type) && TypeMapper.map(mapValue.makeNullable()) != TypeMapper.map(c.type)
+            if (kotlinGo && c.arguments.size==2 && (widenLookup ||
+                callee.parent is IrPackageFragment && callee.name.asString() in setOf("get","remove","containsKey") &&
+                    callee.parameters.firstOrNull()?.type?.let(TypeMapper::isMap)==true)) {
+                val receiver = c.arguments[0] ?: return null
+                val raw = expr(receiver) ?: return null
+                val target = CollectionBases.field(receiver.type)?.let { Selector(raw,it,p) } ?: raw
+                val key = expr(c.arguments[1] ?: return null) ?: return null
+                val rt = Ident(imports.use(Templates.RT))
+                if (callee.name.asString()=="containsKey")
+                    return Call(Selector(rt,"ProjectedHas",p),listOf(target,key),pos=p)
+                val args = listOf(target,key,Ident((callee.name.asString()=="remove").toString(),p))
+                if (TypeMapper.isOpt(c.type)) return Call(Selector(rt,"ProjectedLookupOpt",p),args,pos=p)
+                val type = goType(c,c.type) ?: return null
+                return Call(Selector(rt,"ProjectedLookup",p),args,targs=listOf(type),pos=p)
+            }
+            if (kotlinGo && callee.name.asString()=="toTypedArray" && c.arguments.singleOrNull()?.type?.let(TypeMapper::isSet)==true) {
+                val receiver = expr(c.arguments[0] ?: return null) ?: return null
+                val values = Call(Selector(receiver, "Values", p), pos=p)
+                return arrayReference(c.type,Call(Selector(Ident(imports.use(Templates.RT)), "OwnedArray", p), listOf(values), pos=p),p)
+            }
+            if (kotlinGo && callee.kotlinFqName.asString()=="kotlin.emptyArray") {
+                val array=TypeMapper.arraySlice(c.type) ?: return null
+                return arrayReference(c.type,Call(Selector(Ident(imports.use(Templates.RT)),"AllocateArray",p),
+                    listOf(BasicLit.int(0,p)),targs=listOf(array),pos=p),p)
+            }
+            if (kotlinGo && (callee.parent as? IrClass)?.kotlinFqName?.asString()=="kotlin.Number") {
+                when(callee.name.asString()) {
+                    "toInt" -> return kotlinGoCall("NumberToInt",c,p)
+                    "toShort" -> return kotlinGoCall("NumberToShort",c,p)
+                    "toByte" -> return kotlinGoCall("NumberToByte",c,p)
+                }
+            }
+            if (kotlinGo && callee.kotlinFqName.asString() == "kotlin.collections.requireNoNulls") {
+                val source = c.arguments.singleOrNull() ?: return null
+                val value = expr(source) ?: return null
+                val receiver = CollectionBases.field(source.type)?.let { Selector(value, it, p) } ?: value
+                val item = typeArgOf(c.type, 0)?.let(TypeMapper::typeArgument) ?: return null
+                val name = when (c.type.classFqName?.asString()) {
+                    "kotlin.Array" -> "RequireReferenceArray"
+                    "kotlin.collections.Iterable" -> "RequireIterable"
+                    else -> "RequireList"
+                }
+                return Call(Selector(Ident(imports.use(Templates.RT)), name, p),
+                    listOf(receiver), targs=listOf(item), pos=p)
+            }
+            // A use-site projection such as Array<out Shape> may still be
+            // backed by []*Circle. Infer the storage type at the Go call.
+            if (kotlinGo && callee.name.asString() in setOf("asList","toList","toMutableList") &&
+                c.arguments.singleOrNull()?.type?.classFqName?.asString()=="kotlin.Array" &&
+                TypeMapper.isObjectList(c.type)) {
+                val elem=typeArgOf(c.type,0)?.let(TypeMapper::typeArgument) ?: return null
+                val array=expr(c.arguments[0]!!) ?:return null
+                val copy=Ident(if (callee.name.asString()=="asList") "false" else "true",p)
+                return Call(Selector(Ident(imports.use(Templates.RT)),"ReferenceArrayListView",p),
+                    listOf(array,copy),targs=listOf(elem),pos=p)
+            }
+            if (kotlinGo && (callee.parent as? IrClass)?.kotlinFqName?.asString() == "kotlin.String") {
+                KotlinGoPrimitives.string(callee.name.asString())?.let { return kotlinGoCall(it, c, p) }
+            }
             // P-138: the Go form of an rt.HashSet's add / remove is a method that returns the Boolean (HashedCollections), whatever the template of the Go-map set says
             val hashedValue = c.arguments.firstOrNull()?.type?.takeIf { TypeMapper.isHashed(it) }?.let { t -> HashedCollections.spec(callee.name.asString(), TypeMapper.isSet(if (t.isMarkedNullable()) t.makeNotNull() else t))?.isStatement == false } == true
-            if (spec.isStatement && !hashedValue) { unsupported(c, "the result of ${callee.name} (it is the Go statement `$spec`, which has no value; Q63)"); return null }
+            val listValue = kotlinGo && spec.isStatement && c.arguments.firstOrNull()?.type?.let {
+                TypeMapper.isObjectList(it) || CollectionBases.field(it)=="KList"
+            } == true && ListIntrinsics.member(callee.name.asString(),c.arguments.size) != null
+            if (spec.isStatement && !hashedValue && !listValue) { unsupported(c, "the result of ${callee.name} (it is the Go statement `$spec`, which has no value; Q63)"); return null }
             val value = expandIntrinsic(c, c.arguments, callee, spec, p)?.value ?: return null
+            if (mapValue != null && callee.name.asString() == "getValue" && c.arguments.size == 2 &&
+                !TypeMapper.isOpt(c.type) && TypeMapper.map(mapValue) != TypeMapper.map(c.type)) {
+                val type = goType(c,c.type) ?: return null
+                return Call(Selector(Ident(imports.use(Templates.RT)), "Widen", p), listOf(eraseCall(value)),
+                    targs=listOf(type),pos=p)
+            }
+            if (kotlinGo && TypeMapper.isOpt(c.type) && callee.name.asString() in setOf("get", "getPolymorphicElement") &&
+                callee.kotlinFqName.asString().startsWith("kotlin.coroutines.")) {
+                return Call(Selector(Ident(imports.use(Templates.RT)), "OptNil", p), listOf(value), pos=p)
+            }
+            if (TypeMapper.isReferenceArray(callee.returnType))
+                return arrayReference(c.type,value,p)
+            if (kotlinGo && TypeMapper.map(c.type) is GoType.Slice &&
+                callee.name.asString() in setOf("copyOf","copyOfRange","reversedArray","toTypedArray","sliceArray","sortedArray","sortedArrayDescending"))
+                return Call(Selector(Ident(imports.use(Templates.RT)),"OwnedArray",p),listOf(value),pos=p)
+            if (kotlinGo && TypeMapper.isObjectList(callee.returnType) && (callee as? IrSimpleFunction)?.isSuspend!=true) {
+                val t=(TypeMapper.map(c.type) as? GoType.Pointer)?.elem as? GoType.Named
+                if (t?.name == "KList") {
+                    if (callee.kotlinFqName.asString() in setOf("kotlin.collections.listOf","kotlin.collections.emptyList")) {
+                        val variadic = callee.parameters.any { it.varargElementType != null }
+                        return Call(Selector(Ident(imports.use(Templates.RT)), "ListLiteral", p),
+                            listOf(value,Ident(variadic.toString(),p)), targs=t.targs,pos=p)
+                    }
+                    val factory = if (callee.name.asString() in setOf("arrayListOf", "mutableListOf", "toMutableList"))
+                        "ReferenceArrayList" else "ReferenceList"
+                    return Call(Selector(Ident(imports.use(Templates.RT)), factory, p),
+                        listOf(value), targs=t.targs, pos=p)
+                }
+            }
             untypedBuiltinConstant(c, value, p)?.let { return it }
             // P-140: `m[k]` of a `Map<K, V>` whose `V?` is an rt.Opt (a type parameter of the declaration) is the box of the template as an Opt, so `m[k] ?: d` reads it like any `T?`
             if (callee.name.asString() == "get" && TypeMapper.isOpt(c.type) && c.arguments.firstOrNull()?.type?.let { TypeMapper.isMap(it) } == true) {
@@ -4556,6 +5727,8 @@ class IrToGo(
 
         /** `into = target` of a `@GoIntrinsic(target, into = ...)` call in statement position. */
         private fun intrinsicStatement(c: IrCall, callee: IrFunction, spec: IntrinsicSpec, p: SourcePos?): GoStmt? {
+            if (kotlinGo) hashOperation(c,callee,p)?.let { return ExprStmt(it,p) }
+            if (kotlinGo) referenceArrayIntrinsic(c, callee, p)?.let { return ExprStmt(it, p) }
             val x = expandIntrinsic(c, c.arguments, callee, spec, p) ?: return null
             val place = x.place ?: return ExprStmt(x.value, p)
             return Assign(listOf(place), "=", listOf(x.value), p)
@@ -4563,19 +5736,85 @@ class IrToGo(
 
         private fun expandIntrinsic(at: IrElement, args0: List<IrExpression?>, callee: IrFunction, spec00: IntrinsicSpec, p: SourcePos?): Expansion? {
             splicedSuspending(args0, callee)?.let { return it }
+            if (kotlinGo && callee.kotlinFqName.asString() in setOf("kotlin.io.print", "kotlin.io.println")) {
+                val item = args0.firstOrNull()
+                val message = if (item == null) BasicLit.string("", p)
+                    else argFor(item, callee.parameters.firstOrNull()?.type) ?: return null
+                val line = Ident((callee.name.asString() == "println").toString(), p)
+                return Expansion(Call(Selector(Ident(imports.use(Templates.RT)), "ConsoleWrite", p),
+                    listOf(message, line), pos = p), null)
+            }
+            if (kotlinGo) CollectionBases.bulkMember(callee)?.let { operation ->
+                // Preserve the two collection objects for virtual dispatch.
+                // An explicit super call selects the base implementation.
+                val raw = args0.map { arg ->
+                    val a = arg ?: return null
+                    val value = expr(a) ?: return null
+                    if (TypeMapper.isUnsignedArray(a.type) && operation.startsWith("Collection") &&
+                        !operation.startsWith("CollectionArray")) asUnsignedCollection(value, a)
+                    else CollectionBases.field(a.type)?.let { Selector(value, it, pos(a)) } ?: value
+                }
+                val base = (at as? IrCall)?.superQualifierSymbol != null
+                val inputs = if (operation.startsWith("CollectionArray")) raw else raw + Ident(base.toString(), p)
+                return Expansion(Call(Selector(Ident(imports.use(Templates.RT)), operation, p), inputs, pos=p), null)
+            }
             // a `Set` / `Map` that a Go map cannot hold (a List key, a class with its own equals ...) is an rt.HashSet / rt.HashMap: its own table of operations (P-25, ADR-0043)
             val hashedType = args0.firstOrNull()?.type?.takeIf { TypeMapper.isHashed(it) && callee.parameters.firstOrNull()?.kind.let { k -> k != null && k != IrParameterKind.Regular } }
                 ?: (at as? IrExpression)?.type?.takeIf { TypeMapper.isHashed(it) && HashedCollections.isFactory(callee.name.asString()) && callee.parameters.none { it.kind != IrParameterKind.Regular } }
-            val spec0 = if (hashedType == null) spec00 else {
+            val viewSpec = if (args0.firstOrNull()?.type?.let { TypeMapper.isAbstractCollection(it) || TypeMapper.isDeque(it) } == true &&
+                callee.parameters.firstOrNull()?.kind!=IrParameterKind.Regular) when(callee.name.asString()) {
+                "<get-size>" -> IntrinsicSpec("\$0.Len()",null)
+                "isEmpty" -> IntrinsicSpec("\$0.Len() == 0",null)
+                "contains" -> IntrinsicSpec("\$0.Contains(\$1)",null)
+                else -> null
+            } else null
+            val mutableMapSpec = if (kotlinGo && hashedType!=null && at is IrExpression) when {
+                callee.name.asString()=="<get-entries>" && at.type.classFqName?.asString()=="kotlin.collections.MutableSet" ->
+                    IntrinsicSpec("`github.com/evil-kt/kgo/rt`.MutableEntries(\$0)",null)
+                callee.name.asString()=="iterator" && at.type.classFqName?.asString()=="kotlin.collections.MutableIterator" ->
+                    IntrinsicSpec("`github.com/evil-kt/kgo/rt`.MutableMapIterator(\$0)",null)
+                else -> null
+            }else null
+            val listSpec = if (callee.name.asString() == "ensureCapacity" &&
+                (callee.parent as? IrClass)?.kotlinFqName?.asString() == "kotlin.collections.ArrayList") spec00
+            else if (args0.firstOrNull()?.type?.let { TypeMapper.isObjectList(it) || CollectionBases.field(it)=="KList" ||
+                    (TypeMapper.isDeque(it) || TypeMapper.isGoSlice(it)) && callee.parameters.firstOrNull()?.type?.let(TypeMapper::isObjectList) == true }==true &&
+                callee.parameters.firstOrNull()?.kind!=IrParameterKind.Regular)
+                ListIntrinsics.member(callee.name.asString(),args0.size) else null
+            val awaitSpec = if (kotlinGo && callee.kotlinFqName.asString()=="kotlinx.coroutines.awaitAll") {
+                if (callee.parameters.first().varargElementType!=null)
+                    IntrinsicSpec("`github.com/evil-kt/kgo/rt`.AwaitKList[\$T0](ctx,\$0)",null)
+                else IntrinsicSpec("`github.com/evil-kt/kgo/rt`.AwaitKListFrom[\$T0](ctx,\$0)",null)
+            } else null
+            val inheritedHash = if (kotlinGo && callee.parameters.firstOrNull()?.kind != IrParameterKind.Regular)
+                when (args0.firstOrNull()?.type?.let(CollectionBases::field)) {
+                    "HashSet" -> HashedCollections.spec(callee.name.asString(),true)
+                    "HashMap" -> if (callee.name.asString()=="remove" && spec00.target.contains("ProjectedLookup")) null
+                        else HashedCollections.spec(callee.name.asString(),false)
+                    else -> null
+                } else null
+            val readEntrySpec = if (kotlinGo && at is IrExpression &&
+                typeArgOf(at.type,0)?.let(TypeMapper::isEntry) == true &&
+                (args0.firstOrNull()?.type?.let(TypeMapper::isMap) == true ||
+                    args0.firstOrNull()?.type?.let(CollectionBases::field) == "HashMap")) {
+                when (callee.name.asString()) {
+                    "<get-entries>" -> IntrinsicSpec("`github.com/evil-kt/kgo/rt`.ReadMapEntries(\$0)", null)
+                    "iterator" -> IntrinsicSpec("`github.com/evil-kt/kgo/rt`.ReadMapIterator(\$0)", null)
+                    "asSequence" -> IntrinsicSpec("`github.com/evil-kt/kgo/rt`.ReadSequence(\$0)", null)
+                    else -> null
+                }
+            } else null
+            val objectMethod = kotlinGo && hashedType != null && callee.name.asString() in setOf("equals", "hashCode", "toString")
+            val spec0 = awaitSpec ?: listSpec ?: readEntrySpec ?: inheritedHash ?: if(mutableMapSpec!=null) mutableMapSpec else if (hashedType == null || objectMethod) viewSpec ?: spec00 else {
                 val name = callee.name.asString()
-                (if (HashedCollections.isFactory(name) && callee.parameters.firstOrNull()?.kind.let { k -> k == null || k == IrParameterKind.Regular }) HashedCollections.factory(name)
+                (if (HashedCollections.isFactory(name) && callee.parameters.firstOrNull()?.kind.let { k -> k == null || k == IrParameterKind.Regular }) HashedCollections.factory(name,callee.parameters.size,kotlinGo)
                     else HashedCollections.spec(name, TypeMapper.isSet(hashedType.let { if (it.isMarkedNullable()) it.makeNotNull() else it }))) ?: run {
                     unsupported(at, "${callee.name} on a Set or Map whose keys are compared by hashCode / equals (an rt.HashSet / rt.HashMap, P-25, ADR-0043): ${HashedCollections.SUPPORTED}; use a List or a key of Int / String for this operation")
                     return null
                 }
             }
             // a member of a companion object is package-level (S3-03): its dispatch receiver, the companion instance, is neither an argument nor a parameter of the template (`Result.success`)
-            val receiver = if ((callee.parent as? IrClass)?.isCompanion == true && callee.dispatchReceiverParameter != null) 1 else 0
+            val receiver = if ((callee.parent as? IrClass)?.isCompanion == true && (callee as? IrSimpleFunction)?.isFakeOverride != true && callee.dispatchReceiverParameter != null) 1 else 0
             val args = args0.drop(receiver)
             val params = callee.parameters.drop(receiver)
             // a nullable class reference needs no box: some intrinsics have a second template for it (`Map.get`)
@@ -4585,7 +5824,39 @@ class IrToGo(
             // P-176 (GK-043): `x in xs` / `indexOf` of a list or array whose elements compare with equals (a data class, an interface ...) is `rt.ListContains`, not `slices.Contains`
             val spec3 = (if (spec2.equalsTarget != null && !goEqualElement(args0.firstOrNull()?.type)) spec2.forEquals() else spec2).let { s -> nullsSpec(s, args0) ?: s }
             // `runBlocking { println() }`: the block has no Go result, so the non-generic Go function is called (P-27)
-            val spec = if (spec3.unitTarget != null && (at as? IrMemberAccessExpression<*>)?.typeArguments?.firstOrNull()?.let { TypeMapper.isNoResult(it) } == true) spec3.forUnit() else spec3
+            // Receiver-based continuation factories declare <R, T>. The
+            // result T, not the receiver R, selects the Unit ABI.
+            val typedSequence = if (kotlinGo) SequenceIntrinsics.typed(spec3) else null
+            val selected = typedSequence ?: if (spec3.unitTarget != null && at is IrMemberAccessExpression<*>) {
+                val result = when {
+                    // AbstractCoroutine.start<R> gets T from its containing
+                    // class. The block's physical result selects its ABI.
+                    kotlinGo && callee.name.asString() == "start" && params.size == 4 &&
+                        params[1].type.classFqName?.asString() == "kotlinx.coroutines.CoroutineStart" ->
+                        args.lastOrNull()?.type?.let(::funcParts)?.lastOrNull()
+                    callee.kotlinFqName.asString().startsWith("kotlin.coroutines.") &&
+                        callee.parameters.size == 3 -> at.typeArguments.lastOrNull()
+                    else -> at.typeArguments.firstOrNull()
+                }
+                if (result?.let(TypeMapper::isNoResult) == true) spec3.forUnit() else spec3
+            } else spec3
+            // A spread inside a variadic slice literal (e.g. split(*ds))
+            // must be assembled as a slice, preserving mixed argument order.
+            val spread = if (kotlinGo) args.indices.firstOrNull { i ->
+                params.getOrNull(i)?.varargElementType != null &&
+                    (args[i] as? IrVararg)?.elements?.any { it is IrSpreadElement } == true
+            } else null
+            val literal = spread?.let { i ->
+                val element = params[i].varargElementType ?: return@let null
+                val kind = when (TypeMapper.fqName(element)) {
+                    "kotlin.String" -> "string"
+                    "kotlin.Char" -> "rune"
+                    else -> return@let null
+                }
+                "[]$kind{\$$i}".takeIf { it in selected.target && selected.into == null }
+            }
+            val spec = if (literal == null) selected
+                else IntrinsicSpec(selected.target.replace(literal, "\$$spread"), null, selected.statement)
             val reported = diagnostics.reports
             // a `Set` / `Map` of data class keys stores key structs (P-18, ADR-0024): the operations that know them convert the key, any other is reported
             val keyed = hashedType == null && (args0.mapNotNull { it?.type } + listOfNotNull((at as? IrExpression)?.type)).any { keyedCollection(it) != null }
@@ -4601,12 +5872,15 @@ class IrToGo(
                 override fun args(n: Int): List<GoExpr> = cache.getOrPut(n) {
                     val param = params.getOrNull(n)
                     val a = args[n]
+                    if (literal != null && n == spread && a is IrVararg)
+                        return@getOrPut listOf(varargValue(a, p) ?: throw Reported)
                     if (param?.varargElementType != null) return@getOrPut if (a == null) emptyList() else varargHole(at, a, param.varargElementType?.classFqName?.asString() == "kotlin.Pair") // no element: an empty vararg
                     if (a == null) throw IntrinsicException("call of ${callee.name} without an argument for parameter '${param?.name}' (no default value could be filled in)")
-                    val g = intrinsicArg(a, param, at, callee) ?: throw Reported
+                    val g = intrinsicArg(a, param, at, callee, typedSequence != null) ?: throw Reported
                     listOf(if (keyOperation && n == 1) asKey(g, p, keyedCollection(args0[0]!!.type)!!) else g)
                 }
 
+                override val variadicCalls: Boolean = kotlinGo
                 private val spreads = HashMap<Int, GoExpr?>()
 
                 // P-308: a vararg with a spread as the slice that `append(x, $n)` appends: one spread is its array as it is (`append` copies the elements), several parts the new
@@ -4618,21 +5892,38 @@ class IrToGo(
                     val parts = varargParts(v)
                     if (parts.none { it.spread }) return@getOrPut null
                     val type = GoType.Slice(goType(v, elem) ?: throw Reported)
-                    (if (parts.size == 1) spreadSlice(parts[0].expr, elem)?.first else sliceOf(v, type, pos(v), elem)) ?: throw Reported
+                    // Projected Go variadics can mutate or retain their slice.
+                    // Kotlin spreads always isolate the original array here.
+                    (if (!variadicCalls && parts.size == 1) spreadSlice(parts[0].expr, elem)?.first
+                     else sliceOf(v, type, pos(v), elem)) ?: throw Reported
                 }
 
                 override fun resultType(): GoType {
                     val t = (at as? IrExpression)?.type
+                    if (t!=null && TypeMapper.isReferenceArray(t) && TypeMapper.isReferenceArray(callee.returnType))
+                        return TypeMapper.arraySlice(t) ?: throw IntrinsicException("Unknown array component")
+                    if(t!=null && TypeMapper.isObjectList(t) && TypeMapper.isObjectList(callee.returnType)){
+                        val element=((TypeMapper.map(t) as? GoType.Pointer)?.elem as? GoType.Named)?.targs?.singleOrNull()
+                        if(element!=null)return GoType.Slice(element)
+                    }
                     return t?.let { TypeMapper.map(it) } ?: throw IntrinsicException(t?.let { TypeMapper.keyProblem(it) } ?: "no Go type for the result of ${callee.name}")
                 }
 
                 override fun typeArg(n: Int): GoType {
                     val t = (at as? IrMemberAccessExpression<*>)?.typeArguments?.getOrNull(n) ?: throw IntrinsicException("${callee.name} has no type argument $n")
-                    return TypeMapper.map(t) ?: throw IntrinsicException(TypeMapper.keyProblem(t) ?: "type ${TypeMapper.describe(t)} has no Go mapping")
+                    return TypeMapper.typeArgument(t) ?: throw IntrinsicException(TypeMapper.keyProblem(t) ?: "type ${TypeMapper.describe(t)} has no Go mapping")
                 }
             }
             return try {
-                IntrinsicCodegen.expand(spec, holes, imports, p)
+                val result = IntrinsicCodegen.expand(spec, holes, imports, p)
+                // The receiver may have selected a list/map template after
+                // resolving an Iterable overload. Wrap the actual expansion.
+                if (at is IrCall && TypeMapper.isReferenceSequence(callee.returnType) && typedSequence == null) {
+                    val value = if (callee.name.asString() in setOf("windowed", "chunked"))
+                        Call(Selector(Ident(imports.use(Templates.RT)), "ListWindows", p), listOf(result.value), pos=p)
+                    else result.value
+                    Expansion(sequenceValue(at, value, p), result.place)
+                } else result
             } catch (e: IntrinsicException) {
                 unsupported(at, "@GoIntrinsic of ${callee.name}: ${e.message}"); null
             } catch (_: Reported) {
@@ -4654,7 +5945,7 @@ class IrToGo(
         }
 
         /** The data class that is the key of the `Set` / `Map` type [t] (nullable or not), when it is stored as its key struct (P-18, ADR-0024); null for any other type. */
-        private fun keyedCollection(t: IrType): IrType? = MapKeys.keyedType(t)
+        private fun keyedCollection(t: IrType): IrType? = if(TypeMapper.isHashed(t)) null else MapKeys.keyedType(t)
 
         /**
          * P-176 (GK-043): true when the elements of the list or array [collection] compare with Go's `==` exactly as Kotlin's `equals` does, so a lookup
@@ -4702,9 +5993,10 @@ class IrToGo(
             val keyed = (at as? IrExpression)?.type?.let { keyedCollection(it) }
             // a map literal of rt.HashMap: `rt.Entry[K, V]{Key: k, Value: v}` per pair (P-25)
             val hashedEntry = if (entries) (at as? IrExpression)?.type?.takeIf { TypeMapper.isHashed(it) }?.let { t ->
-                val targs = (t as IrSimpleType).arguments.map { a -> TypeMapper.map((a as IrTypeProjection).type) ?: throw IntrinsicException("no Go type for the map literal ${TypeMapper.describe(t)}") }
+                val targs = (t as IrSimpleType).arguments.map { a -> TypeMapper.typeArgument((a as IrTypeProjection).type) ?: throw IntrinsicException("no Go type for the map literal ${TypeMapper.describe(t)}") }
                 GoType.Named(imports.use(Templates.RT), "Entry", targs)
             } else null
+            val keyType = if (entries) (at as? IrExpression)?.type?.let { typeArgOf(it,0) } else null
             // the value type of the map: a value of another Go type is converted to it as any argument is (P-196: `"a" to 1.5` in a `Map<String, Double?>` is the box `rt.Ptr(1.5)`)
             val valueType = if (entries) ((at as? IrExpression)?.type as? IrSimpleType)?.arguments?.getOrNull(1)?.let { (it as? IrTypeProjection)?.type } else null
             val entryValue = { x: IrExpression, e: IrExpression, alias: Boolean ->
@@ -4717,9 +6009,10 @@ class IrToGo(
                 if (el is IrSpreadElement) throw IntrinsicException("a spread argument (`*xs`) is not supported in a collection literal")
                 val e = el as IrExpression
                 val pair = (e as? IrCall)?.takeIf { entries && it.symbol.owner.name.asString() == "to" && it.symbol.owner.parent is IrFile && it.arguments.size == 2 }
-                if (pair != null && hashedEntry != null) CompositeLit(hashedEntry, listOf(KeyValue(Ident("Key", pos(e)), expr(pair.arguments[0]!!) ?: throw Reported, pos(e)), KeyValue(Ident("Value", pos(e)), entryValue(pair.arguments[1]!!, e, false) ?: throw Reported, pos(e))), pos(e))
+                if (pair != null && hashedEntry != null) CompositeLit(hashedEntry, listOf(KeyValue(Ident("Key", pos(e)), exprAs(pair.arguments[0]!!, keyType) ?: throw Reported, pos(e)), KeyValue(Ident("Value", pos(e)), entryValue(pair.arguments[1]!!, e, false) ?: throw Reported, pos(e))), pos(e))
                 else if (pair != null) KeyValue((expr(pair.arguments[0]!!) ?: throw Reported).let { if (keyed != null) asKey(it, pos(e), keyed) else it },
                     entryValue(pair.arguments[1]!!, e, true) ?: throw Reported, pos(e))
+                else if (hashedEntry != null) Call(Selector(Ident(imports.use(Templates.RT)), "PairEntry"), listOf(expr(e) ?: throw Reported), pos = pos(e))
                 else if (entries) throw IntrinsicException("a Pair value as an element of a map literal (only `a to b` literals are read as entries)")
                 else (exprAs(e, element) ?: throw Reported).let { if (keyed != null) asKey(it, pos(e), keyed) else it }
             }
@@ -4729,17 +6022,214 @@ class IrToGo(
          * An argument of an intrinsic: a `MutableList` is its slice (templates are written for slices, ADR-0004) unless the parameter is
          * a type parameter (`mutableListOf(a, b)` stores the lists themselves); a parameter of type `Any?` gets what Kotlin would print.
          */
-        private fun intrinsicArg(a: IrExpression, param: IrValueParameter?, at: IrElement, callee: IrFunction): GoExpr? = when {
+        private fun collectionValues(
+            value: GoExpr,
+            source: IrExpression,
+            parameter: IrValueParameter,
+            site: IrElement,
+            callee: IrFunction,
+        ): GoExpr {
+            val p=pos(source)
+            val items=Call(Selector(value,"Values",p),pos=p)
+            if (site !is IrFunctionAccessExpression || parameter.kind!=IrParameterKind.Regular) return items
+            val declared=parameter.type.substitute(substitution(site,callee))
+            val src=typeArgOf(source.type,0)?.let(TypeMapper::typeArgument) ?: return items
+            val dst=typeArgOf(declared,0)?.let(TypeMapper::typeArgument) ?: return items
+            if (src==dst || mentionsTypeParam(declared)) return items
+            // A covariant Collection is being passed as a slice. Convert the
+            // elements at the copy boundary so a typed nil becomes a nil interface.
+            return Call(Selector(Ident(imports.use(Templates.RT)),"WidenList",p),listOf(items),
+                targs=listOf(dst,src),pos=p)
+        }
+
+        private fun asUnsignedCollection(value: GoExpr, source: IrExpression): GoExpr =
+            Call(Selector(Ident(imports.use(Templates.RT)), "UnsignedCollection", pos(source)),
+                listOf(value), pos=pos(source))
+
+        private fun intrinsicArg(a: IrExpression, param: IrValueParameter?, at: IrElement, callee: IrFunction,
+            keepSequence: Boolean): GoExpr? = when {
+            // Nested Unconfined launches share the current event loop even
+            // when their lexical receiver (e.g. GlobalScope) is unrelated.
+            kotlinGo && (currentFn as? IrSimpleFunction)?.isSuspend == true &&
+                param?.kind == IrParameterKind.ExtensionReceiver && TypeMapper.isCoroutineScope(param.type) &&
+                callee.kotlinFqName.asString() in setOf("kotlinx.coroutines.launch","kotlinx.coroutines.async") ->
+                exprAs(a,param.type)?.let { Call(Selector(Ident(imports.use(Templates.RT)),"LaunchScope",pos(a)),
+                    listOf(suspendContext(at),it),pos=pos(a)) }
+            param!=null && TypeMapper.isReferenceArray(param.type) && TypeMapper.isReferenceArray(a.type) ->
+                expr(a)?.let { arrayValues(a.type,it,pos(a)) }
+            kotlinGo && param?.kind == IrParameterKind.Regular && at is IrCall &&
+                callee.name.asString() in setOf("set","put") && at.arguments.size == 3 &&
+                at.arguments[0]?.type?.let(TypeMapper::isMap)==true -> {
+                val receiver = at.arguments[0]!!.type
+                val index = callee.parameters.indexOf(param) - 1
+                val element = typeArgOf(receiver,index)
+                if (element == null || TypeMapper.isTypeParam(element)) expr(a) else exprAs(a,element)
+            }
+            kotlinGo && param?.kind == IrParameterKind.Regular &&
+                callee.name.asString() == "add" && at is IrCall && at.arguments.size == 2 &&
+                at.arguments[0]?.type?.let { (TypeMapper.isSet(it) || TypeMapper.isObjectList(it)) &&
+                    typeArgOf(it,0)?.let(TypeMapper::isNothing) == true } == true ->
+                expr(a)?.let { Call(Selector(Ident(imports.use(Templates.RT)), "Widen", pos(a)),
+                    listOf(it), targs=listOf(GoType.Struct()), pos=pos(a)) }
+            kotlinGo && param != null && param.type.classFqName?.asString() in TypeMapper.CONTEXT_KEY_BASES ->
+                exprAs(a, param.type)
+            param != null && TypeMapper.isCharSequence(param.type) -> {
+                val cls=(callee.parent as? IrClass)?.kotlinFqName?.asString()
+                val raw=exprAs(a,param.type)
+                if (cls=="kotlin.CharSequence" || cls=="kotlin.text.Appendable" ||
+                    kotlinGo && cls=="kotlin.text.StringBuilder") raw
+                else raw?.let {
+                    val name=if (param.type.isMarkedNullable()) "NullableSequenceText" else "SequenceText"
+                    Call(Selector(Ident(imports.use(Templates.RT)),name,pos(a)),listOf(it),pos=pos(a))
+                }
+            }
+            param != null && TypeMapper.isReferenceSequence(param.type) -> {
+                val seq = if (TypeMapper.implementsSequence(a.type)) userSequence(a) else expr(a)
+                if (keepSequence) seq else seq?.let { Call(Selector(it, "All", pos(a)), pos=pos(a)) }
+            }
+            param != null && TypeMapper.isSequence(param.type) && TypeMapper.implementsSequence(a.type) ->
+                userSequence(a)
+            param?.kind==IrParameterKind.DispatchReceiver && TypeMapper.isMutableList(a.type) &&
+                (callee.parent as? IrClass)?.kotlinFqName?.asString()=="kotlin.collections.MutableCollection" -> {
+                val element=(TypeMapper.map(a.type) as? GoType.Pointer)?.elem as? GoType.Slice
+                val raw=if (a is IrGetValue && lists.isPrivate(a.symbol)) wholeRead(a)?.let { Unary("&", it, pos(a)) } else expr(a)
+                raw?.let { Call(Selector(Ident(imports.use(Templates.RT)), "MutableCollectionOf"),listOf(it),targs=listOfNotNull(element?.elem),pos=pos(a)) }
+            }
+            kotlinGo && param != null && at is IrFunctionAccessExpression &&
+                callee.kotlinFqName.asString() == "kotlin.go.toGoSlice" ->
+                exprAs(a, param.type.substitute(substitution(at, callee)))
+            kotlinGo && param != null && TypeMapper.isGoSlice(a.type) &&
+                (TypeMapper.isObjectList(param.type) || TypeMapper.isAbstractCollection(param.type) ||
+                    TypeMapper.isIterable(param.type) || TypeMapper.isAny(param.type)) -> {
+                val declared = if (at is IrFunctionAccessExpression) param.type.substitute(substitution(at, callee)) else param.type
+                val view = exprAs(a, declared)
+                if (TypeMapper.isIterable(param.type) || TypeMapper.isAny(param.type) ||
+                    param.kind != IrParameterKind.Regular &&
+                    ListIntrinsics.member(callee.name.asString(), callee.parameters.size) != null) view
+                else view?.let { Call(Selector(it, "Values"), pos = pos(a)) }
+            }
+            param != null && TypeMapper.isUnsignedArray(a.type) && TypeMapper.isIterable(param.type) ->
+                expr(a)?.let { asUnsignedCollection(it, a) }
+            param != null && TypeMapper.isDeque(a.type) && TypeMapper.isObjectList(param.type) -> {
+                val value = expr(a)
+                if (param.kind != IrParameterKind.Regular &&
+                    ListIntrinsics.member(callee.name.asString(), callee.parameters.size) != null) {
+                    val item = traversalElement(a.type)
+                    value?.let { Call(Selector(Ident(imports.use(Templates.RT)), "ReferenceList", pos(a)),
+                        listOf(it), targs=listOf(item), pos=pos(a)) }
+                } else value?.let { collectionValues(it, a, param, at, callee) }
+            }
+            param != null && TypeMapper.isObjectList(a.type) &&
+                (TypeMapper.isObjectList(param.type) || TypeMapper.isAbstractCollection(param.type)) -> {
+                val raw=expr(a)
+                // An override on the list uses its object. Leave nullable
+                // Any extensions alone, since their receiver is erased.
+                val objectMember = param.kind == IrParameterKind.DispatchReceiver &&
+                    callee.name.asString() in setOf("equals", "hashCode", "toString")
+                if (objectMember || param.kind != IrParameterKind.Regular &&
+                    ListIntrinsics.member(callee.name.asString(),callee.parameters.size) != null) raw
+                else raw?.let { collectionValues(it,a,param,at,callee) }
+            }
+            param!=null && CollectionBases.field(a.type)!=null && (param.kind!=IrParameterKind.Regular ||
+                TypeMapper.isObjectList(param.type) || TypeMapper.isSet(param.type) || TypeMapper.isMap(param.type) || TypeMapper.isAbstractCollection(param.type)) -> {
+                val field=CollectionBases.field(a.type)!!
+                val raw=expr(a)?.let {Selector(it,field,pos(a))}
+                if ((field=="AbstractCollection" && (param.kind==IrParameterKind.Regular ||
+                        callee.name.asString() in setOf("toList","toTypedArray","sorted") || callee.name.asString().endsWith("Array"))) ||
+                    (field=="HashSet" && param.kind==IrParameterKind.Regular && TypeMapper.isAbstractCollection(param.type)))
+                    raw?.let { collectionValues(it,a,param,at,callee) }
+                else if(field=="KList" && (param.kind==IrParameterKind.Regular || ListIntrinsics.member(callee.name.asString(),callee.parameters.size)==null &&
+                    (TypeMapper.isObjectList(param.type)||TypeMapper.isAbstractCollection(param.type)))) raw?.let {Call(Selector(it,"Values"),pos=pos(a))}
+                else raw
+            }
+            // Native helpers taking a Collection argument generally expect
+            // an ordered slice. General Kotlin calls preserve the live view.
+            param != null && TypeMapper.isAbstractCollection(param.type) &&
+                (TypeMapper.isAbstractCollection(a.type) || TypeMapper.isDeque(a.type) || TypeMapper.isSet(a.type)) &&
+                (param.kind==IrParameterKind.Regular || callee.name.asString() in setOf("toList","sorted","toTypedArray","asSequence","awaitAll") || callee.name.asString().endsWith("Array")) ->
+                expr(a)?.let { collectionValues(it,a,param,at,callee) }
             // P-316: a key or value given to a map / slice member of a defined Go type (`claims["sub"] = null`, `MapClaims.set` of a binding stub) is stored as Go holds it,
             // the value of its Kotlin type (an `Any?` is the value or nil, as for `MutableMap<String, Any?>`), not what Kotlin would print as the `Any?` of a stdlib function
             param != null && param.kind == IrParameterKind.Regular && (callee as? IrSimpleFunction)?.isFakeOverride != true &&
                 (callee.parent as? IrClass)?.let { GoStub.isStubClass(it) } == true -> exprAs(a, param.type)
-            param?.type?.classFqName?.asString() == "kotlin.Any" -> argFor(a, param.type)
+            param?.type?.classFqName?.asString()=="kotlin.text.Appendable" && a.type.classFqName?.asString()=="kotlin.text.StringBuilder" -> exprAs(a,param.type)
+            // Native operators receiving a Kotlin function need the
+            // typed getter of a property reference just like ordinary calls.
+            kotlinGo && param!=null && at is IrFunctionAccessExpression &&
+                FuncTypes.isPlainFunctionType(param.type) &&
+                a.type.classFqName?.asString()?.let { it.startsWith("kotlin.reflect.KProperty") ||
+                    it.startsWith("kotlin.reflect.KMutableProperty") } == true ->
+                exprAs(a,param.type.substitute(substitution(at,callee)))
+            // FIR can refine a covariant member result while leaving the
+            // stored receiver at its wider declaration (StateFlow<String?>
+            // after assigning a StateFlow<String> in just one branch).
+            // Project the receiver before a possible suspension so that
+            // the frame and the resumed value agree on the physical type.
+            kotlinGo && at is IrCall && param?.kind == IrParameterKind.DispatchReceiver &&
+                ((TypeMapper.isHotFlow(a.type) && callee.name.asString()=="<get-value>") ||
+                    (TypeMapper.isDeferred(a.type) && callee.name.asString() in setOf("await","getCompleted"))) &&
+                !mentionsTypeParam(at.type) &&
+                typeArgOf(a.type,0)?.let(TypeMapper::typeArgument) != TypeMapper.typeArgument(at.type) -> {
+                val project = if (TypeMapper.isHotFlow(a.type)) "ProjectHotFlow" else "ProjectDeferred"
+                val arg = TypeMapper.typeArgument(at.type) ?: GoType.Any()
+                expr(a)?.let { Call(Selector(Ident(imports.use(Templates.RT)),project,pos(a)),
+                    listOf(it),targs=listOf(arg),pos=pos(a)) }
+            }
+            // K2 can infer R = FlowCollector<Any?> when invoking
+            // flow::collect.startCoroutine(receiver, completion). The bound
+            // function itself still takes FlowCollector<Int>. Adapt to the
+            // actual function argument before entering the generic Go helper.
+            kotlinGo && at is IrFunctionAccessExpression && param?.kind == IrParameterKind.Regular &&
+                param.type.classifierOrNull is IrTypeParameterSymbol &&
+                callee.name.asString() in setOf("startCoroutine", "createCoroutine",
+                    "startCoroutineUninterceptedOrReturn", "createCoroutineUnintercepted") &&
+                callee.kotlinFqName.asString().startsWith("kotlin.coroutines.") -> {
+                val function = at.arguments.firstOrNull()?.type
+                val input = function?.let(::funcParts)?.takeIf { it.size == 2 }?.first()
+                exprAs(a, input ?: param.type.substitute(substitution(at, callee)))
+            }
+            kotlinGo && param?.type?.classFqName?.asString()==TypeMapper.SHARING_STARTED -> exprAs(a,param.type)
+            kotlinGo && param!=null && at is IrFunctionAccessExpression && TypeMapper.isColdFlow(param.type) ->
+                exprAs(a,param.type.substitute(substitution(at,callee)))?.let {
+                    val memberCollect = callee.name.asString() in setOf("collect", "collectSafely") &&
+                        callee.parameters.any { arg -> TypeMapper.isFlowCollector(arg.type) }
+                    // These operators need the channel configuration before
+                    // collecting. Passing a callback here would erase it.
+                    val configured = callee.kotlinFqName.asString() in setOf(
+                        "kotlinx.coroutines.flow.buffer", "kotlinx.coroutines.flow.flowOn",
+                        "kotlinx.coroutines.flow.produceIn", "kotlinx.coroutines.flow.sharingConfig",
+                        "kotlinx.coroutines.flow.distinctUntilChanged", "kotlinx.coroutines.flow.distinctUntilChangedBy",
+                        "kotlinx.coroutines.flow.cancellable")
+                    if (memberCollect || configured) it else Call(Selector(it,"KgoFlow",pos(a)),pos=pos(a))
+                }
+            kotlinGo && param!=null && at is IrFunctionAccessExpression && TypeMapper.isFlowCollector(param.type) ->
+                exprAs(a,param.type.substitute(substitution(at,callee)))
+            param != null && (TypeMapper.isHotFlow(a.type) || TypeMapper.isProducerScope(a.type) ||
+                kotlinGo && TypeMapper.isCoroutineScope(param.type) && TypeMapper.isScopeImplementation(a.type)) -> exprAs(a,param.type)
+            // Only text sinks request Kotlin formatting. Other Any arguments
+            // carry values, including null, owner identities and resume tokens.
+            param?.type?.classFqName?.asString() == "kotlin.Any" -> {
+                val name=callee.kotlinFqName.asString()
+                val textSink=name=="kotlin.io.print" || name=="kotlin.io.println" ||
+                    name=="kotlin.String.plus" || name.startsWith("kotlin.text.StringBuilder.")
+                if (kotlinGo && !textSink || name.startsWith("kotlin.reflect.")) exprAs(a,param.type)
+                else argFor(a,param.type)
+            }
             // a Pair or Triple holds the type its type arguments say: a `MutableList` given as `List<T>` is stored as the slice, not as the list (S2-08)
+            kotlinGo && param != null && param.kind == IrParameterKind.Regular && at is IrFunctionAccessExpression &&
+                param.type.classifierOrNull is IrTypeParameterSymbol &&
+                entryNeedsProjection(a.type, param.type.substitute(substitution(at,callee))) ->
+                exprAs(a,param.type.substitute(substitution(at,callee)))
             param != null && param.type.classifierOrNull is IrTypeParameterSymbol && at is IrFunctionAccessExpression && isTupleMaker(callee) -> exprAs(a, param.type.substitute(substitution(at, callee)))
             // a `MutableList` stored as an element whose type is a read-only `List` (`result.add(chunk)` with `result: MutableList<List<T>>`): the slice, not the box (Q72)
             param != null && param.type.classifierOrNull is IrTypeParameterSymbol && at is IrFunctionAccessExpression && TypeMapper.isMutableList(a.type) &&
                 param.type.substitute(substitution(at, callee)).let { TypeMapper.isSliceView(it) } -> exprAs(a, param.type.substitute(substitution(at, callee)))
+            // After inlining, a smart cast of R? to R can remain a read of
+            // the original boxed variable. Match the instantiated parameter.
+            param != null && param.type.classifierOrNull is IrTypeParameterSymbol && at is IrFunctionAccessExpression &&
+                TypeMapper.isBoxed(a.type) && param.type.substitute(substitution(at, callee)).let { to ->
+                    !to.isMarkedNullable() && TypeMapper.map(to) == TypeMapper.boxedElem(a.type)
+                } -> exprAs(a, param.type.substitute(substitution(at, callee)))
             // a value stored as a `T` that is a nullable value type (`MutableList<Int?>.add(1 + 2)`) is its box, as it is for a local (S3-09, P-96)
             param != null && param.type.classifierOrNull is IrTypeParameterSymbol && at is IrFunctionAccessExpression &&
                 TypeMapper.isBoxed(param.type.substitute(substitution(at, callee))) -> exprAs(a, param.type.substitute(substitution(at, callee)))
@@ -4771,6 +6261,63 @@ class IrToGo(
 
         /** [e] where a Go value of the Kotlin type [expected] is needed: a `MutableList` (`*[]T`) given to a read-only `List` parameter is its slice. */
         override fun exprAs(e: IrExpression, expected: IrType?): GoExpr? =
+            if (kotlinGo && expected != null && goSlices.needsView(e.type, expected))
+                expr(e)?.let { goSlices.view(it, e.type, expected, e) }
+            else if (expected != null && arrayNeedsConversion(e.type,expected))
+                expr(e)?.let { convertArray(it,e.type,expected,e) }
+            else if (kotlinGo && expected != null && continuationProjection(e.type, expected) != null)
+                expr(e)?.let { continuationView(it, e.type, expected, e) }
+            else if (expected != null && entryNeedsProjection(e.type, expected))
+                expr(e)?.let { entryView(it,expected,e) }
+            else if (kotlinGo && expected?.classFqName?.asString() == "kotlin.properties.ObservableProperty" &&
+                TypeMapper.userClass(e.type)?.superTypes?.any { it.classFqName?.asString() == "kotlin.properties.ObservableProperty" } == true)
+                expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)), "ObservableView", pos(e)),
+                    listOf(it), pos = pos(e)) }
+            else if (expected != null && hashNeedsView(e.type, expected))
+                expr(e)?.let { hashView(it,expected,e) }
+            else if (kotlinGo && expected != null && widensMutableCollection(e.type, expected))
+                expr(e)?.let { projectMutableCollection(it, e.type, expected, e) }
+            else if (kotlinGo && expected != null && CovariantClasses.adapts(e.type,expected))
+                expr(e)?.let { projectCovariant(it, e.type, expected, e) }
+            else if (kotlinGo && expected != null && traversalAdapter(e.type,expected)!=null)
+                expr(e)?.let { adaptTraversal(it,e.type,expected,e) }
+            else if (kotlinGo && expected != null && FuncTypes.isPlainFunctionType(expected) &&
+                e.type.classFqName?.asString() in setOf("kotlin.reflect.KProperty0","kotlin.reflect.KProperty1",
+                    "kotlin.reflect.KProperty2","kotlin.reflect.KMutableProperty0","kotlin.reflect.KMutableProperty1",
+                    "kotlin.reflect.KMutableProperty2")) {
+                val function = propertyFunctionType(e.type)
+                val getter = { expr(e)?.let { Selector(it, "Get", pos(e)) } }
+                if (function != null && funcWidens(function,expected)) funcAdapter(function,expected,e,false,getter)
+                else getter()
+            } else if (kotlinGo && expected != null && needsPropertyView(e.type,expected)) {
+                expr(e)?.let { propertyView(it,expected,e) }
+            } else if (kotlinGo && expected != null && expected.classFqName?.asString() in TypeMapper.CONTEXT_KEY_BASES &&
+                e.type.classOrNull?.owner?.let { it.kind != ClassKind.OBJECT && TypeMapper.isContextKey(it) } == true) {
+                expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)), "ContextKeyFrom", pos(e)),
+                    listOf(it),pos=pos(e)) }
+            } else if (kotlinGo && expected != null && expected.classFqName == e.type.classFqName &&
+                expected.classFqName?.asString() in setOf("kotlin.time.TimedValue", "kotlin.collections.ArrayDeque",
+                    "kotlin.collections.IndexedValue",
+                    "kotlin.concurrent.atomics.AtomicReference", "kotlin.concurrent.atomics.AtomicArray") &&
+                TypeMapper.map(expected) != TypeMapper.map(e.type)) {
+                expr(e)?.let { value -> goType(e, expected)?.let { carrier ->
+                    Call(Selector(Ident(imports.use(Templates.RT)), "Widen", pos(e)),
+                        listOf(value), targs = listOf(carrier), pos = pos(e))
+                } }
+            } else if (kotlinGo && expected != null && TypeMapper.isResult(expected) && TypeMapper.isResult(e.type)) {
+                val source = if (e is IrTypeOperatorCall && e.operator == IrTypeOperator.IMPLICIT_CAST &&
+                    TypeMapper.isResult(e.argument.type)) e.argument else e
+                val value = expr(source)
+                val arg = typeArgOf(expected, 0)?.let(TypeMapper::typeArgument)
+                val from = typeArgOf(source.type, 0)?.let(TypeMapper::typeArgument)
+                if (value == null || arg == null || arg == from || (source is IrConst && source.value == null)) value else
+                    Call(Selector(Ident(imports.use(Templates.RT)), "WidenResult", pos(source)), listOf(value),
+                        targs=listOf(arg), pos=pos(source))
+            } else if (expected?.classFqName?.asString()=="kotlin.text.Appendable" && e.type.classFqName?.asString()=="kotlin.text.StringBuilder")
+                if (kotlinGo) expr(e) else expr(e)?.let {
+                    Call(Selector(Ident(imports.use(Templates.RT)), "BuilderSink"), listOf(it), pos=pos(e))
+                }
+            else
             // the inliner casts the `null` of an inlined `return null` to the type of the call (`T?`): the cast is no Go operation (S3-23)
             if (e is IrTypeOperatorCall && e.operator == IrTypeOperator.IMPLICIT_CAST && e.argument.let { it is IrConst && it.value == null }) exprAs(e.argument, expected)
             // P-105: the smart cast of an interface value to a Go struct class that goes on where an `Any` is expected is the interface value itself: the struct that Go put in it, by value or
@@ -4790,10 +6337,82 @@ class IrToGo(
             // P-119 (Q470): a Go struct class (a pointer in Kotlin) that goes where a Go empty interface is named is the struct value, as Go code sends it; P-270: the same
             // wherever it becomes a Go `any` (`Any`, `Any?`: an element of a Go `...any` such as `slog.Info("m", attr)`, a `List<Any>` element, a `val x: Any`)
             else if (structIntoAny(e, expected)) structValue(e, expected!!)
-            // the `this` of a `produce` block (`*rt.ProducerScope[T]`) where a `CoroutineScope` (its embedded `*rt.Scope`) or a channel (its `Ch`) is expected (P-30)
-            else if (expected != null && TypeMapper.isProducerScope(e.type) && (TypeMapper.isCoroutineScope(expected) || TypeMapper.isChan(expected)))
-                expr(e)?.let { Selector(it, if (TypeMapper.isChan(expected)) "Ch" else "Scope", pos(e)) }
-            // `T?` inside a generic declaration is `rt.Opt[T]` (Q112, ADR-0021): a value, null or a `Circle?` that goes there is converted at the boundary
+            else if (expected != null && TypeMapper.isSequence(expected) && TypeMapper.implementsSequence(e.type)) userSequence(e)
+            else if (expected!=null && expected.classFqName?.asString() in setOf("kotlin.time.TimeSource","kotlin.time.TimeSource.WithComparableMarks","kotlin.time.AbstractLongTimeSource","kotlin.time.AbstractDoubleTimeSource") && TypeMapper.isTimeSourceSubclass(e.type))
+                expr(e)?.let { Selector(it,"TimeSource",pos(e)) }
+            else if (expected != null && TypeMapper.isUnsignedArray(e.type) &&
+                (TypeMapper.isAbstractCollection(expected) || TypeMapper.isIterable(expected))) {
+                expr(e)?.let { asUnsignedCollection(it, e) }
+            }
+            else if(expected!=null && CollectionBases.field(e.type)!=null && (TypeMapper.isObjectList(expected) ||
+                TypeMapper.isSet(expected) || TypeMapper.isMap(expected) || TypeMapper.isAbstractCollection(expected) ||
+                TypeMapper.isIterator(expected) || TypeMapper.isIterable(expected) || expected.classFqName?.asString() in CollectionBases.bases)) {
+                expr(e)?.let {Selector(it,CollectionBases.field(e.type)!!,pos(e))}
+            }
+            else if (expected!=null && widensObjectList(e.type,expected))
+                expr(e)?.let { widenObjectList(it,e.type,expected,e) }
+            else if (expected!=null && TypeMapper.isObjectList(expected) &&
+                (TypeMapper.isDeque(e.type) || TypeMapper.isSliceViewOrNullable(e.type))) {
+                val t=(TypeMapper.map(expected) as? GoType.Pointer)?.elem as? GoType.Named
+                expr(e)?.let {Call(Selector(Ident(imports.use(Templates.RT)),"ReferenceList",pos(e)),listOf(it),targs=t?.targs.orEmpty(),pos=pos(e))}
+            }
+            else if (expected!=null && TypeMapper.isAbstractCollection(expected) && !TypeMapper.isAbstractCollection(e.type) &&
+                (TypeMapper.isSliceViewOrNullable(e.type) || TypeMapper.isMutableListOrNullable(e.type) || TypeMapper.isSet(e.type) || TypeMapper.isDeque(e.type))) {
+                val mutable=expected.classFqName?.asString()=="kotlin.collections.MutableCollection"
+                val name=if(mutable)"MutableCollectionOf" else "CollectionOf"
+                val t=(TypeMapper.map(expected) as? GoType.Named)?.targs?.singleOrNull() ?: GoType.Any()
+                val src=if(e is IrGetValue && lists.isPrivate(e.symbol)) wholeRead(e)?.let { Unary("&",it,pos(e)) } else expr(e)
+                src?.let { collectionAccess(name,listOf(it),listOf(t),pos(e)) }
+            }
+            else if (expected!=null && TypeMapper.isDeque(e.type) && TypeMapper.isSliceViewOrNullable(expected)) {
+                expr(e)?.let { Call(Selector(it,"Values",pos(e)),pos=pos(e)) }
+            }
+            // ProducerScope embeds both the structured coroutine scope and its sending endpoint.
+            else if (kotlinGo && expected?.classFqName?.asString()==TypeMapper.SHARING_STARTED &&
+                TypeMapper.userClass(e.type)?.superTypes?.any { it.classFqName?.asString()==TypeMapper.SHARING_STARTED }==true)
+                expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)),"CustomSharingPolicy",pos(e)),
+                    listOf(Selector(it,"Command",pos(e))),pos=pos(e)) }
+            else if (kotlinGo && expected != null && TypeMapper.isCoroutineScope(expected) &&
+                TypeMapper.isScopeImplementation(e.type))
+                expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)),"ScopeView",pos(e)),listOf(it),pos=pos(e)) }
+            else if (expected != null && TypeMapper.isProducerScope(e.type) && TypeMapper.isCoroutineScope(expected))
+                expr(e)?.let { Selector(it, "Scope", pos(e)) }
+            else if (kotlinGo && expected != null && TypeMapper.isChannelEndpoint(expected) &&
+                TypeMapper.userClass(e.type)?.superTypes?.any { it.classFqName?.asString() in ChannelMethods.types } == true) {
+                val item = typeArgOf(expected, 0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)), "ProjectChannel", pos(e)),
+                    listOf(it), targs = listOf(item), pos = pos(e)) }
+            }
+            else if (kotlinGo && expected != null && TypeMapper.isChannelEndpoint(expected) &&
+                TypeMapper.isChannelEndpoint(e.type) && !mentionsTypeParam(expected) &&
+                TypeMapper.map(expected) != TypeMapper.map(e.type) &&
+                (!TypeMapper.isProducerScope(e.type) || typeArgOf(e.type, 0) != typeArgOf(expected, 0))) {
+                val item = typeArgOf(expected, 0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                val method = if (TypeMapper.isProducerScope(expected)) "ProjectProducerScope" else "ProjectChannel"
+                expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)), method, pos(e)),
+                    listOf(it), targs = listOf(item), pos = pos(e)) }
+            }
+            else if (expected != null && TypeMapper.isProducerScope(e.type) && TypeMapper.fqName(expected) == "kotlinx.coroutines.channels.SendChannel")
+                expr(e)?.let { Selector(it, "CoroutineChannel", pos(e)) }
+            else if (kotlinGo && expected != null && TypeMapper.isDeferred(expected) &&
+                (TypeMapper.isDeferred(e.type) || TypeMapper.userClass(e.type)?.superTypes?.any(TypeMapper::isDeferred) == true) &&
+                !mentionsTypeParam(expected) && TypeMapper.map(expected) != TypeMapper.map(e.type)) {
+                val item = typeArgOf(expected,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                val method = if (TypeMapper.fqName(expected) == "kotlinx.coroutines.CompletableDeferred")
+                    "ProjectCompletableDeferred" else "ProjectDeferred"
+                expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)),method,pos(e)),
+                    listOf(it),targs=listOf(item),pos=pos(e)) }
+            }
+            else if (kotlinGo && expected != null && TypeMapper.isHotFlow(expected) && TypeMapper.isHotFlow(e.type) &&
+                !mentionsTypeParam(expected) && TypeMapper.map(expected) != TypeMapper.map(e.type)) {
+                val item = typeArgOf(expected,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+                expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)),"ProjectHotFlow",pos(e)),
+                    listOf(it),targs=listOf(item),pos=pos(e)) }
+            }
+            else if (kotlinGo && expected != null && (TypeMapper.isColdFlow(expected) || TypeMapper.isFlowCollector(expected)) &&
+                (TypeMapper.isColdFlow(e.type) || TypeMapper.isFlowCollector(e.type) || TypeMapper.isHotFlow(e.type) ||
+                    TypeMapper.userClass(e.type)?.superTypes?.any { it.classFqName?.asString() in TypeMapper.FLOW_BASES } == true))
+                flowView(e,expected)
             else if (expected != null && TypeMapper.isOpt(expected)) toOpt(e, TypeMapper.optBase(expected))
             // the value of a `T?` that Kotlin knows is not null (the else branch of an elvis) goes where a `T` is expected
             else if (expected != null && TypeMapper.isTypeParam(expected) && !expected.isMarkedNullable() && TypeMapper.isOpt(e.type)) expr(e)?.let { Call(Selector(it, "Value", pos(e)), pos = pos(e)) }
@@ -4828,6 +6447,12 @@ class IrToGo(
             // (`MutableList<T>?`, a set of hashed keys) is no `Iterable` itself (P-201: [iterableOf] below)
             else if (expected != null && (TypeMapper.isInterface(expected) && !isCollection(e.type) || TypeMapper.isGoAny(expected)) && e.type.isMarkedNullable() && TypeMapper.map(e.type) is GoType.Pointer)
                 goType(e, expected)?.let { t -> expr(e)?.let { Call(Selector(Ident(imports.use(Templates.RT)), "IfaceOrNil"), listOf(it), targs = listOf(t), pos = pos(e)) } }
+            // Negative literals arrive as unary calls. Preserve Long
+            // and Float widths when Go would infer int or float64.
+            else if (kotlinGo && expected != null && (TypeMapper.isGoAny(expected) || TypeMapper.isNumber(expected)) &&
+                e is IrCall && e.symbol.owner.name.asString() in setOf("unaryMinus", "unaryPlus") &&
+                TypeMapper.fqName(e.type) in setOf("kotlin.Long", "kotlin.Float"))
+                expr(e)?.let { value -> TypeMapper.map(e.type)?.let { Conversion(it,value,pos(e)) } ?: value }
             // an untyped constant of a type Go would not default to keeps its type in an `any` (`3L` is an int64, not an int; S3-08), also in a `Number` (P-352)
             else if (expected != null && (TypeMapper.isGoAny(expected) || TypeMapper.isNumber(expected)) && e is IrConst && e.value != null && TypeMapper.fqName(e.type)?.let { it !in TypeMapper.CONST_DEFAULTS } == true)
                 expr(e)?.let { v -> (TypeMapper.map(e.type) as? GoType.Named)?.let { Call(it.pkg?.let { q -> Selector(Ident(q, pos(e)), it.name, pos(e)) } ?: Ident(it.name, pos(e)), listOf(v), pos = pos(e)) } ?: v }
@@ -4853,6 +6478,12 @@ class IrToGo(
             // (the value of a branch that Kotlin knows is not null, such as `m ?: listOf(0)`, is read through the pointer)
             else if (expected != null && TypeMapper.isSliceViewOrNullable(expected) && TypeMapper.isMutableListOrNullable(e.type) && e.type.isMarkedNullable())
                 expr(e)?.let { if (expected.isMarkedNullable()) Call(Selector(Ident(imports.use(Templates.RT)), "ListOrNil"), listOf(it), pos = pos(e)) else Star(it, pos(e)) }
+            // The ordered set implements rt.Iterable[E] directly. An older
+            // Collection<E> slice parameter still needs its elements.
+            else if (expected != null && TypeMapper.isSet(e.type.makeNotNull()) && TypeMapper.isHashed(e.type) && TypeMapper.isIterable(expected)) expr(e)
+            else if (expected != null && TypeMapper.isSet(e.type.makeNotNull()) && TypeMapper.isHashed(e.type) && TypeMapper.isSliceViewOrNullable(expected)) {
+                expr(e)?.let { Call(Selector(it, "Values", pos(e)), pos = pos(e)) }
+            }
             else if (expected != null && (TypeMapper.isSliceViewOrNullable(expected) || TypeMapper.isIterable(expected)) && TypeMapper.isSet(e.type.makeNotNull())) { unsupported(e, "a Set passed as ${TypeMapper.describe(expected)} (a set is a Go map, not a slice)"); null }
             // P-208: any other collection of a type parameter whose Go type differs (`Set<T>` as `Set<Shape>`, `Map<String, T>` as `Map<String, Shape>`): a diagnostic, not Go that does not compile
             else if (expected != null && typeParamHole(e.type, expected)) { unsupported(e, "${article(typeText(e.type))} as ${typeText(expected)} (the Go types differ, ADR-0021; build it with the target type)"); null }
@@ -4885,8 +6516,9 @@ class IrToGo(
          */
         private fun holdsBytes(t: IrType): Boolean = when (t.classFqName?.asString()) {
             "kotlin.ByteArray" -> true
-            "kotlin.Ptr", "kotlin.collections.List" -> typeArgOf(t, 0)?.let(::isByteArray) == true
-            "kotlin.collections.Map" -> typeArgOf(t, 1)?.let(::isByteArray) == true
+            "kotlin.UByteArray" -> kotlinGo
+            "kotlin.Ptr", "kotlin.collections.List" -> !TypeMapper.isObjectList(t) && typeArgOf(t, 0)?.let(::isByteArray) == true
+            "kotlin.collections.Map" -> !TypeMapper.isHashed(t) && typeArgOf(t, 1)?.let(::isByteArray) == true
             else -> false
         }
 
@@ -4903,6 +6535,7 @@ class IrToGo(
             fun call(name: String, x: GoExpr) = Call(Selector(rt(), name), listOf(x), pos = p)
             return when (from.classFqName?.asString()) {
                 "kotlin.ByteArray" -> if (from.isMarkedNullable()) call("BytesOrNil", g) else goCalls.bytesOf(g, p)
+                "kotlin.UByteArray" -> call("BoxUBytes", g)
                 // a nullable `Ptr<ByteArray>?` is the nil interface for null, as any other nil pointer (S3-05)
                 "kotlin.Ptr" -> call("BytesPtr", g).let { if (from.isMarkedNullable()) Call(Selector(rt(), "IfaceOrNil"), listOf(it), targs = listOf(GoType.Any()), pos = p) else it }
                 // P-343: a nullable list or map of them is the nil interface for null
@@ -4934,10 +6567,224 @@ class IrToGo(
             nilCollectionAny(from)?.let { Call(Selector(Ident(imports.use(Templates.RT)), it), listOf(g), pos = p) } ?: g
 
         /** [g], a Go value of the Kotlin type [from], as a value of its supertype [to] where Go would not convert it by itself (a nil pointer in an interface, a value in a box). */
+        private fun propertyFunctionType(type: IrType): IrType? {
+            val owner = type.classOrNull?.owner ?: return null
+            val arguments = owner.typeParameters.mapIndexed { i,t -> t.symbol to (typeArgOf(type,i) ?: return null) }.toMap()
+            for (parent in owner.superTypes) {
+                val resolved = parent.substitute(arguments)
+                if (FuncTypes.isPlainFunctionType(resolved)) return resolved
+                if (resolved.classFqName?.asString() in propertyTypes)
+                    propertyFunctionType(resolved)?.let { return it }
+            }
+            return null
+        }
+
+        private val propertyTypes = setOf("kotlin.reflect.KProperty0","kotlin.reflect.KProperty1","kotlin.reflect.KProperty2")
+
+        private fun needsPropertyView(from: IrType, to: IrType): Boolean =
+            to.classFqName?.asString() in propertyTypes &&
+                from.classFqName?.asString()?.replace("KMutableProperty","KProperty") == to.classFqName?.asString() &&
+                TypeMapper.map(from) != TypeMapper.map(to)
+
+        private fun propertyView(value: GoExpr, to: IrType, at: IrElement): GoExpr {
+            val kind = (TypeMapper.map(to) as? GoType.Pointer)?.elem as? GoType.Named ?: return value
+            return Call(Selector(Ident(imports.use(Templates.RT)), "Project"+kind.name,pos(at)),
+                listOf(value),targs=kind.targs,pos=pos(at))
+        }
+
+        private fun entryNeedsProjection(from: IrType, to: IrType): Boolean =
+            kotlinGo && TypeMapper.isEntry(to) && (TypeMapper.isEntry(from) ||
+                from.classFqName?.asString()=="kotlin.collections.MutableMap.MutableEntry" ||
+                CollectionBases.field(from) in setOf("EntryAccess","MutableEntry")) && TypeMapper.map(from) != TypeMapper.map(to)
+
+        private fun entryView(value: GoExpr, type: IrType, at: IrElement): GoExpr {
+            val name = TypeMapper.map(type) as? GoType.Named ?: return value
+            return Call(Selector(Ident(imports.use(Templates.RT)), "CastReadEntry", pos(at)),
+                listOf(value, Ident(type.isMarkedNullable().toString(),pos(at)), Ident("false",pos(at))), targs=name.targs, pos=pos(at))
+        }
+
+        private fun hashView(value: GoExpr, to: IrType, at: IrElement, safe: Boolean = false): GoExpr {
+            val type = (TypeMapper.map(to.makeNotNull()) as? GoType.Pointer)?.elem as? GoType.Named ?: return value
+            val op = if (type.name == "HashMap") "ProjectMap" else "ProjectSet"
+            val p = pos(at)
+            return collectionAccess(op,listOf(value,Ident(to.isMarkedNullable().toString(), p),
+                Ident(safe.toString(),p)),type.targs,p)
+        }
+
+        private fun collectionAccess(op:String, values:List<GoExpr>, types:List<GoType>, p:SourcePos?):GoExpr {
+            val entry = (types.singleOrNull() as? GoType.Named)?.takeIf { it.name=="ReadEntry" && it.pkg=="rt" }
+            val specialized = if (entry == null) null else when (op) {
+                "IteratorOf" -> "ReadEntryIterator"
+                "CollectionOf" -> "ReadEntryCollection"
+                "ProjectSet" -> "ReadEntrySet"
+                else -> null
+            }
+            val targs = if (specialized != null) checkNotNull(entry).targs else types
+            return Call(Selector(Ident(imports.use(Templates.RT)),specialized ?: op,p), values,targs=targs,pos=p)
+        }
+
+        private fun hashNeedsView(from: IrType, to: IrType): Boolean =
+            kotlinGo && (TypeMapper.isMap(from.makeNotNull()) && TypeMapper.isMap(to.makeNotNull()) ||
+                TypeMapper.isSet(from.makeNotNull()) && TypeMapper.isSet(to.makeNotNull())) &&
+                TypeMapper.map(from) != TypeMapper.map(to)
+
+        private fun widensMutableCollection(from: IrType, to: IrType): Boolean =
+            to.classFqName?.asString() == "kotlin.collections.MutableCollection" &&
+                (TypeMapper.isObjectList(from) || TypeMapper.isSet(from) || TypeMapper.isDeque(from) ||
+                    from.classFqName?.asString() == "kotlin.collections.MutableCollection") &&
+                typeArgOf(from,0)?.let(TypeMapper::typeArgument) != typeArgOf(to,0)?.let(TypeMapper::typeArgument)
+
+        private fun projectMutableCollection(value: GoExpr, from: IrType, to: IrType, at: IrElement): GoExpr {
+            val src = typeArgOf(from,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+            val dst = typeArgOf(to,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+            return Call(Selector(Ident(imports.use(Templates.RT)), "ProjectMutableCollection", pos(at)),
+                listOf(value), targs=listOf(dst,src), pos=pos(at))
+        }
+
+        private fun arrayNeedsConversion(from: IrType, to: IrType): Boolean =
+            TypeMapper.isReferenceArray(from) && TypeMapper.isReferenceArray(to) && TypeMapper.map(from) != TypeMapper.map(to)
+
+        private fun convertArray(value: GoExpr, from: IrType, to: IrType, at: IrElement): GoExpr {
+            val src = TypeMapper.arraySlice(from)?.elem ?: return value
+            val dst = TypeMapper.arraySlice(to)?.elem ?: return value
+            return Call(Selector(Ident(imports.use(Templates.RT)), "ProjectArray", pos(at)),
+                listOf(value), targs=listOf(dst,src), pos=pos(at))
+        }
+
+        private fun widensObjectList(from:IrType,to:IrType):Boolean =
+            TypeMapper.isObjectList(from) &&
+                (TypeMapper.isObjectList(to) || TypeMapper.isIterable(to) || TypeMapper.isAbstractCollection(to)) &&
+                typeArgOf(from,0)?.let(TypeMapper::typeArgument)!=typeArgOf(to,0)?.let(TypeMapper::typeArgument)
+
+        private fun widenObjectList(value: GoExpr, from: IrType, to: IrType, at: IrElement): GoExpr {
+            val p=pos(at)
+            val source=typeArgOf(from,0)
+            val target=typeArgOf(to,0)
+            val input=source?.let(TypeMapper::typeArgument) ?: GoType.Any()
+            val output=target?.let(TypeMapper::typeArgument) ?: GoType.Any()
+            val rt=Ident(imports.use(Templates.RT))
+            // Generic types are invariant in Go. A nested list, a typed
+            // iterator or a function may require its own adapter at each read.
+            if (source != null && (target == null && TypeMapper.isGoSlice(source) ||
+                    target != null && (widensObjectList(source,target) ||
+                    ownConversion(source,target) || userIterableWidens(source,target)))) {
+                val arg=Ident(freshTemp(),p)
+                val item = if (target == null) goSlices.box(arg, source, at) else convertGo(arg,source,target,at)
+                val fn=FuncLit(Signature(listOf(Param(arg.name,input)),listOf(Param(null,output))),
+                    Block(listOf(Return(listOf(item),p)),p),p)
+                return Call(Selector(rt,"WidenKListBy",p),listOf(value,fn),targs=listOf(output,input),pos=p)
+            }
+            val conversion = if (TypeMapper.isIterable(to) && !TypeMapper.isGoSlice(from)) "WidenIterable" else "WidenKList"
+            return Call(Selector(rt,conversion,p),listOf(value),targs=listOf(output,input),pos=p)
+        }
+
+        /** A continuation consumes its result. The receiving slot keeps
+         * the original result type and cancellation state after narrowing. */
+        private fun continuationProjection(from: IrType, to: IrType): List<GoType>? {
+            if (to.classFqName?.asString() == "kotlinx.coroutines.CancellableContinuation") {
+                if (from.classFqName != to.classFqName) return null
+            } else if (to.classFqName?.asString() != "kotlin.coroutines.Continuation") return null
+            fun isContinuation(t: IrType) = t.classFqName?.asString() in setOf(
+                "kotlin.coroutines.Continuation", "kotlinx.coroutines.CancellableContinuation",
+                "kotlinx.coroutines.AbstractCoroutine")
+            val base = if (isContinuation(from)) from else {
+                val parent = TypeMapper.userClass(from)?.superTypes?.firstOrNull(::isContinuation)
+                    ?.classOrNull?.owner ?: return null
+                generics.supertypeOf(from, parent) ?: return null
+            }
+            val input = typeArgOf(base, 0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+            val output = typeArgOf(to, 0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+            if (output == input) return null
+            return listOf(output, input)
+        }
+
+        private fun continuationView(value: GoExpr, from: IrType, to: IrType, at: IrElement): GoExpr {
+            val types = continuationProjection(from, to) ?: return value
+            val p = pos(at)
+            val helper = if (to.classFqName?.asString() == "kotlinx.coroutines.CancellableContinuation")
+                "ProjectCancellable" else "ProjectContinuation"
+            return Call(Selector(Ident(imports.use(Templates.RT)), helper, p),
+                listOf(value), targs = types, pos = p)
+        }
+
+        private fun flowView(e: IrExpression, expected: IrType): GoExpr? {
+            val p = pos(e)
+            val value = expr(e) ?: return null
+            val sink = TypeMapper.isFlowCollector(expected)
+            val rt = Ident(imports.use(Templates.RT))
+            val cls = TypeMapper.userClass(e.type)
+            val parent = cls?.superTypes?.firstOrNull {
+                if (sink) TypeMapper.isFlowCollector(it) else TypeMapper.isColdFlow(it)
+            }
+            val instantiated = parent?.classOrNull?.owner?.let { generics.supertypeOf(e.type,it) } ?: e.type
+            val from = typeArgOf(instantiated,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+            val to = typeArgOf(expected,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+            if (from == to || mentionsTypeParam(expected)) return value
+            val adapt = if (sink) "NarrowCollector" else "WidenFlowRef"
+            return Call(Selector(rt,adapt,p),listOf(value),targs=listOf(to,from),pos=p)
+        }
+
+        // Specialized traversal interfaces such as CodePointSequence do
+        // not declare a Kotlin type parameter. Their mapped Go carrier
+        // still contains the precise element type.
+        private fun traversalElement(type: IrType): GoType {
+            val carrier = TypeMapper.map(type)
+            val named = ((carrier as? GoType.Pointer)?.elem ?: carrier) as? GoType.Named
+            return named?.targs?.singleOrNull() ?: typeArgOf(type,0)?.let(TypeMapper::typeArgument) ?: GoType.Any()
+        }
+
+        private fun traversalAdapter(from: IrType, to: IrType): String? {
+            val source = from.classFqName?.asString()
+            val target = to.classFqName?.asString()
+            val cursors = setOf("kotlin.collections.MutableIterator", "kotlin.collections.ListIterator",
+                "kotlin.collections.MutableListIterator")
+            val name = when {
+                TypeMapper.isIterable(to) && TypeMapper.isIterable(from) -> "WidenIterable"
+                TypeMapper.isIterator(to) && (source in cursors || TypeMapper.isIterator(from)) -> "WidenIterator"
+                source in cursors && target in cursors -> "WidenCursor"
+                TypeMapper.isReferenceSequence(from) && TypeMapper.isSequence(to) -> "WidenKSequence"
+                else -> return null
+            }
+            val a = traversalElement(from)
+            val b = traversalElement(to)
+            return name.takeIf { a!=b }
+        }
+
+        private fun adaptTraversal(g: GoExpr, from: IrType, to: IrType, at: IrElement): GoExpr {
+            val name = traversalAdapter(from,to) ?: return g
+            val a = traversalElement(from)
+            val b = traversalElement(to)
+            return Call(Selector(Ident(imports.use(Templates.RT)),name,pos(at)),listOf(g),targs=listOf(b,a),pos=pos(at))
+        }
+
+        private fun projectCovariant(g: GoExpr, from: IrType, to: IrType, at: IrElement): GoExpr {
+            val source = typeArgOf(from,0) ?: return g
+            val target = typeArgOf(to,0) ?: return g
+            val input = TypeMapper.typeArgument(source) ?: return g
+            val output = TypeMapper.typeArgument(target) ?: return g
+            val p = pos(at)
+            val arg = Ident(freshTemp(),p)
+            val value = convertGo(arg, source, target, at)
+            val adapter = FuncLit(Signature(listOf(Param(arg.name,input)),listOf(Param(null,output))),
+                Block(listOf(Return(listOf(value),p)),p),p)
+            return Call(Selector(Ident(imports.use(Templates.RT)),"ProjectClass",p),
+                listOf(g,adapter),targs=listOf(TypeMapper.map(to) ?: return g,output,input),pos=p)
+        }
+
         private fun convertGo(g: GoExpr, from: IrType, to: IrType, at: IrElement): GoExpr {
             val p = pos(at)
             val rtq = { name: String -> Selector(Ident(imports.use(Templates.RT)), name) }
             return when {
+                kotlinGo && goSlices.needsView(from, to) -> goSlices.view(g, from, to, at)
+                kotlinGo && needsPropertyView(from,to) -> propertyView(g,to,at)
+                kotlinGo && continuationProjection(from, to) != null -> continuationView(g, from, to, at)
+                entryNeedsProjection(from,to) -> entryView(g,to,at)
+                hashNeedsView(from,to) -> hashView(g,to,at)
+                kotlinGo && widensMutableCollection(from,to) -> projectMutableCollection(g,from,to,at)
+                kotlinGo && arrayNeedsConversion(from,to) -> convertArray(g,from,to,at)
+                kotlinGo && traversalAdapter(from,to)!=null -> adaptTraversal(g,from,to,at)
+                kotlinGo && CovariantClasses.adapts(from,to) -> projectCovariant(g,from,to,at)
+                widensObjectList(from,to) -> widenObjectList(g,from,to,at)
                 TypeMapper.isGoAny(to) && !TypeMapper.isTypeParam(to) && holdsBytes(from) -> bytesToAny(g, from, p) ?: g // P-235: the `[]byte` view
                 TypeMapper.isGoAny(to) && !TypeMapper.isTypeParam(to) && sendsStructValueType(from) -> structToAnyGo(g, from, to, p) ?: g // P-270: the struct value
                 TypeMapper.isBoxed(from) && TypeMapper.isGoAny(to) -> Call(rtq("AnyOrNil"), listOf(g), pos = p)
@@ -5060,6 +6907,13 @@ class IrToGo(
          * expected; the same for an `Iterator` [to] (P-213: `ListIt<Sq> : Iterator<Sq>`, a stdlib `Iterator<Sq>`); null for anything else (a list or set, which
          * [listConv] / [iterableOf] convert or report, a star projection).
          */
+        // The Sequence interface supplies an iterator factory. Convert the
+        // object once, then ask it for a fresh iterator on every traversal.
+        private fun userSequence(e: IrExpression): GoExpr? = expr(e)?.let { source ->
+            val factory = if (kotlinGo) "KSequenceFromIterable" else "SeqOfIterable"
+            Call(Selector(Ident(imports.use(Templates.RT)), factory, pos(e)), listOf(source), pos=pos(e))
+        }
+
         private fun userIterableElem(from: IrType, to: IrType): IrType? {
             val iterator = TypeMapper.isIterator(to)
             if (!TypeMapper.isIterable(to) && !iterator) return null
@@ -5080,8 +6934,14 @@ class IrToGo(
          * `Iterable<Shape>` is expected and the Go element types differ: Go's `Iterator() rt.Iterator[*Sq]` is no method of `rt.Iterable[Shape]`, so the value is wrapped
          * ([userIterableConv]). P-213: the same for an `Iterator<Sq>` where an `Iterator<Shape>` is expected (`Next() *Sq` is no `Next() Shape`).
          */
+        // A star projection has no IR element type to substitute. The
+        // Go carrier is still invariant, with any as its erased element.
+        private fun starTraversal(to: IrType): Boolean = kotlinGo &&
+            (to as? IrSimpleType)?.arguments?.singleOrNull() is org.jetbrains.kotlin.ir.types.IrStarProjection
+
         private fun userIterableWidens(from: IrType, to: IrType): Boolean {
             val a = userIterableElem(from, to) ?: return false
+            if (starTraversal(to)) return TypeMapper.typeArgument(a) != GoType.Any()
             val b = viewElem(to) ?: return false
             if (mentionsTypeParam(b)) return false
             val ga = TypeMapper.map(a) ?: return false
@@ -5097,8 +6957,13 @@ class IrToGo(
          */
         private fun userIterableConv(g: GoExpr, from: IrType, to: IrType, at: IrElement): GoExpr? {
             val a = userIterableElem(from, to) ?: return null
-            val b = viewElem(to) ?: return null
             val kind = if (TypeMapper.isIterator(to)) "Iterator" else "Iterable"
+            if (starTraversal(to)) {
+                val source = TypeMapper.typeArgument(a) ?: return null
+                return Call(Selector(Ident(imports.use(Templates.RT)), "Widen$kind"), listOf(g),
+                    targs = listOf(GoType.Any(), source), pos = pos(at))
+            }
+            val b = viewElem(to) ?: return null
             // an interface of the program that extends `Iterable<Sq>` embeds `rt.Iterable[*Sq]` (P-209): its value is wrapped as a class's is
             if (elementWidenProblem(a, b)) {
                 val what = if (TypeMapper.isIterable(from) || TypeMapper.isIterator(from)) article(typeText(from)) else "${article(typeText(from))} (an $kind<${typeText(a)}>)"
@@ -5158,7 +7023,16 @@ class IrToGo(
             // P-135 (Q256): a `suspend` function value is the Go func with the context first; the adapter forwards its own
             val suspending = FuncTypes.isSuspendType(fromType)
             val ctxArg = if (suspending) listOf<GoExpr>(Ident(GoNameRules.CTX, p)) else emptyList()
-            val call = Call(f, ctxArg + names.mapIndexed { i, n -> convertGo(Ident(n, p), to[i], from[i], at) }, pos = p)
+            val unchecked = at is IrTypeOperatorCall && at.operator in setOf(IrTypeOperator.CAST, IrTypeOperator.SAFE_CAST)
+            val call = Call(f, ctxArg + names.mapIndexed { i, n ->
+                val value = Ident(n, p)
+                if (unchecked && TypeMapper.map(from[i]) != TypeMapper.map(to[i])) {
+                    val argument = goType(at, from[i]) ?: return null
+                    Call(Selector(Ident(imports.use(Templates.RT)), "CastFunctionArgument", p),
+                        listOf(value, BasicLit.string(TypeMapper.describe(from[i]), p),
+                            Ident(from[i].isMarkedNullable().toString(), p)), targs = listOf(argument), pos = p)
+                } else convertGo(value, to[i], from[i], at)
+            }, pos = p)
             // a `() -> Unit` seen as `() -> Any`: the call is a statement (it has no Go result), then the value is `Unit` (Q258, ADR-0003)
             val stmts: List<GoStmt> = if (TypeMapper.isNoResult(to.last())) listOf(ExprStmt(call, p))
                 else if (TypeMapper.isUnit(from.last())) listOf(ExprStmt(call, p), Return(listOf(convertGo(CompositeLit(GoType.Struct(), emptyList(), p), to.last(), to.last(), at)), p))
@@ -5444,7 +7318,7 @@ class IrToGo(
         private fun ownConversion(from: IrType, to: IrType): Boolean {
             val a = TypeMapper.map(from) ?: return false
             val b = TypeMapper.map(to) ?: return false
-            return a != b && (TypeMapper.isTuple(from) && TypeMapper.isTuple(to) || funcWidens(from, to) || TypeMapper.isBoxed(from) && b !is GoType.Pointer || userIterableWidens(from, to) ||
+            return a != b && (goSlices.needsView(from, to) || entryNeedsProjection(from,to) || TypeMapper.isTuple(from) && TypeMapper.isTuple(to) || funcWidens(from, to) || TypeMapper.isBoxed(from) && b !is GoType.Pointer || userIterableWidens(from, to) ||
                 TypeMapper.isGoAny(to) && erasesOperand(from) || TypeMapper.isGoAny(to) && !TypeMapper.isTypeParam(to) && nilCollectionAny(from) != null)
         }
 
@@ -5467,7 +7341,9 @@ class IrToGo(
             val nullable = from.isMarkedNullable()
             val v = if (g is Ident && !nullable) g else Ident(if (named.name == "Pair") "p" else "t", p)
             val fields = fs.indices.map { i -> KeyValue(Ident(TUPLE_FIELDS[i], p), widenPart(Selector(v, TUPLE_FIELDS[i], p), fs[i], ts[i], at) ?: return null, p) }
-            val lit = Unary("&", CompositeLit(named, fields, p), p)
+            val tuple = Unary("&", CompositeLit(named, fields, p), p)
+            val lit = if (kotlinGo) Call(Selector(Ident(imports.use(Templates.RT)), "TupleView", p),
+                listOf(tuple, v), pos = p) else tuple
             if (v === g) return lit
             val body = (if (nullable) listOf(If(null, Binary("==", v, Ident("nil", p), p), Block(listOf(Return(listOf(Ident("nil", p)), p)), p), null, p)) else emptyList()) + Return(listOf(lit), p)
             return Call(FuncLit(Signature(listOf(Param(v.name, src)), listOf(Param(null, target))), Block(body, p), p), listOf(g), pos = p)
@@ -5625,7 +7501,14 @@ class IrToGo(
         /** The argument [a] of a parameter declared [declared]: a `T?` is an `Opt` of the type that [subst] makes of `T`, any other is converted to the instantiated type. */
         private fun argAs(a: IrExpression, declared: IrType, subst: Map<IrTypeParameterSymbol, IrType>, user: Boolean = true): GoExpr? =
             if (user && TypeMapper.isOpt(declared)) toOpt(a, if (subst.isEmpty()) TypeMapper.optBase(declared) else TypeMapper.optBase(declared).substitute(subst))
-            else exprAs(a, if (subst.isEmpty()) declared else declared.substitute(subst))
+            else {
+                val target = if (subst.isEmpty()) declared else declared.substitute(subst)
+                // An Array<out T> local retains its actual storage. Convert
+                // only at a call whose concrete Go parameter requires it.
+                if (kotlinGo && arrayNeedsConversion(a.type, target))
+                    expr(a)?.let { convertArray(it,a.type,target,a) }
+                else exprAs(a,target)
+            }
 
         /** The call [g] of [c], whose declared result is a `T?`, read as the Kotlin type of the call: the value (`Value`) where `T` has a nil, else the box (`Ptr`) (Q112). */
         private fun optResult(c: IrCall, g: GoExpr): GoExpr {
@@ -5685,10 +7568,37 @@ class IrToGo(
         /** `NewX(args)` for a class of the user's code (S3-01); `IntArray(n)` and friends are `@GoIntrinsic` constructors (S2-06). */
         private fun constructorCall(c: IrConstructorCall): GoExpr? {
             val ctor = c.symbol.owner
+            if (kotlinGo && ctor.parentAsClass.kind == ClassKind.ANNOTATION_CLASS)
+                return annotationValue(c)
             if (classes.handlesConstructor(c)) return classes.constructorCall(c)
             if (GoStub.isStubClass(ctor.parentAsClass)) return goCalls.constructor(c)
             val spec = Builtins.intrinsic(ctor) ?: run { unsupported(c, "constructor call of ${ctor.parentAsClass.name} (a class outside of user code)"); return null }
             return expandIntrinsic(c, c.arguments, ctor, spec, pos(c))?.value
+        }
+
+        /** A value-producing call is distinct from a declaration's annotation.
+         * The resolved property types give untyped numeric literals and empty
+         * varargs their actual Kotlin type before storing them in any. */
+        private fun annotationValue(c: IrConstructorCall): GoExpr? {
+            val constructor = c.symbol.owner
+            val p = pos(c)
+            val rt = Ident(imports.use(Templates.RT), p)
+            val values = mutableListOf<GoExpr>(BasicLit.string(constructor.parentAsClass.kotlinFqName.asString(), p))
+            for ((index, parameter) in constructor.parameters.withIndex()) {
+                val value = c.arguments.getOrNull(index)
+                val type = goType(c, parameter.type) ?: return null
+                val item = when {
+                    value != null -> exprAs(value, parameter.type) ?: return null
+                    parameter.varargElementType != null -> {
+                        val slice = TypeMapper.arraySlice(parameter.type) ?: return null
+                        arrayReference(parameter.type, CompositeLit(slice, emptyList(), p), p)
+                    }
+                    else -> { omitted(c, constructor, index); return null }
+                }
+                values += Call(Selector(rt, "AnnotationArgument", p),
+                    listOf(BasicLit.string(parameter.name.asString(), p), item), targs = listOf(type), pos = p)
+            }
+            return Call(Selector(rt, "NewAnnotation", p), values, pos = p)
         }
 
         private fun omitted(c: IrFunctionAccessExpression, callee: IrFunction, i: Int) {
@@ -5740,7 +7650,8 @@ class IrToGo(
             if (tparams.isEmpty()) return emptyList()
             if (targs.size != tparams.size) { unsupported(c, "call of ${callee.name} without all its type arguments"); return null }
             for ((i, tp) in tparams.withIndex()) TypeMapper.argumentProblem(tp, targs[i])?.let { unsupported(c, it); return null }
-            val goTargs = targs.map { t -> TypeMapper.typeArgument(t) ?: run { unsupported(c, TypeMapper.keyProblem(t) ?: TypeMapper.genericProblem(t) ?: "type argument ${TypeMapper.describe(t)}"); return null } }
+            val tags = targs.mapIndexed { i, t -> if (kotlinGo) GoSliceSlots.carrier(tparams[i], t) else null }
+            val goTargs = targs.mapIndexed { i, t -> tags[i] ?: TypeMapper.typeArgument(t) ?: run { unsupported(c, TypeMapper.keyProblem(t) ?: TypeMapper.genericProblem(t) ?: "type argument ${TypeMapper.describe(t)}"); return null } }
             // `Unit` is `struct{}` as a type argument, but a function type with a Unit result has no Go result at all: the two would not meet
             for ((i, tp) in tparams.withIndex()) if (TypeMapper.isUnit(targs[i]) && callee.parameters.any { generics.mentionsInFunctionType(it.type, tp) }) {
                 unsupported(c, "Unit as the type argument ${tp.name} of ${callee.name}, which it uses in a function type (`() -> Unit` has no Go result, `() -> T` has `struct{}`; ADR-0003)"); return null
@@ -5763,7 +7674,15 @@ class IrToGo(
                     generics.mentions(declared, tp) && !TypeMapper.isOpt(declared) && (GoTyping.isTyped(go) || TypeMapper.fqName(actual) in TypeMapper.CONST_DEFAULTS) && same(declared.substitute(subst), actual)
                 }
             }
-            return if (inferred && targs.none { TypeMapper.isUnit(it) }) emptyList() else goTargs
+            // Go infers the first concrete implementation for T, whereas
+            // Kotlin can choose Collection<T> for a List and a user collection.
+            if (tags.any { it != null }) {
+                imports.use(Templates.RT)
+                return goTargs
+            }
+            val interfaceArgument = kotlinGo && targs.any { TypeMapper.isAbstractCollection(it) ||
+                TypeMapper.isIterable(it) || TypeMapper.isIterator(it) }
+            return if (inferred && !interfaceArgument && targs.none { TypeMapper.isUnit(it) }) emptyList() else goTargs
         }
 
 
@@ -5776,7 +7695,7 @@ class IrToGo(
             val subst = substitution(c, callee)
             fun inst(t: IrType): IrType = if (subst.isEmpty()) t else t.substitute(subst)
             for ((i, param) in callee.parameters.withIndex()) {
-                if (param.kind != IrParameterKind.Regular && param.kind != IrParameterKind.ExtensionReceiver) continue // the receiver of a member is the caller's business
+                if (param.kind == IrParameterKind.DispatchReceiver) continue // the receiver of a member is the caller's business
                 val a = c.arguments.getOrNull(i)
                 val elem = param.varargElementType
                 if (elem == null) {
@@ -5784,7 +7703,31 @@ class IrToGo(
                     // P-119 (Q470): a struct of a Go package that goes to an `any` parameter of a Go function is the value, as Go code passes it
                     if (TypeMapper.isAny(param.type) && (GoStub.ofFunction(callee) != null || GoStub.of(callee) != null) && sendsStructValue(a)) { args += structValue(a, param.type) ?: return null; continue }
                     // P-348: a `Segment?` parameter is `rt.Opt[Segment]`
-                    args += argAs(a, param.type, subst, optCallee(callee))?.let { if (TypeMapper.optParam(param)) intoOpt(it, param.type) else it } ?: return null
+                    val argument = argAs(a, param.type, subst, optCallee(callee)) ?: return null
+                    val slot = if (kotlinGo && subst.isNotEmpty()) GoSliceSlots.parameter(param.type) else null
+                    val slice = slot?.let { subst[it.symbol] }
+                    args += when {
+                        slot != null && slice != null && GoSliceSlots.carrier(slot, slice) != null -> {
+                            val helper = if (TypeMapper.isGoSlice(param.type)) "TagSliceRows" else "TagSliceList"
+                            Call(Selector(Ident(imports.use(Templates.RT)), helper, p), listOf(argument), pos = p)
+                        }
+                        TypeMapper.optParam(param) -> intoOpt(argument, param.type)
+                        else -> argument
+                    }
+                    continue
+                }
+                if (kotlinGo && i != callee.parameters.lastIndex) {
+                    // Go only permits a variadic final parameter. For an
+                    // earlier Kotlin vararg use a copied slice argument.
+                    val element = inst(elem)
+                    val array = GoType.Slice(goType(c, element) ?: return null)
+                    val values = when (a) {
+                        null, is IrVararg -> sliceOf(a as? IrVararg, array, p, element)
+                        else -> exprAs(a, inst(param.type))?.let {
+                            Call(Selector(Ident(imports.use("slices")), "Clone", p), listOf(arrayValues(param.type,it,p)), pos=p)
+                        }
+                    } ?: return null
+                    args += arrayReference(param.type,values,p)
                     continue
                 }
                 if (i != callee.parameters.lastIndex) { unsupported(c, "call of ${callee.name} with a vararg parameter that is not the last (S1-06)"); return null }
@@ -5877,7 +7820,7 @@ class IrToGo(
          * new one, so the single spread `*arr` is a copy too: `slices.Clone(arr)` (a spread of another Go element type is converted, which copies already, P-224).
          */
         private fun varargValue(v: IrVararg, p: SourcePos?): GoExpr? {
-            val type = (goType(v, v.type) ?: return null) as? GoType.Slice ?: run { unsupported(v, "vararg of ${TypeMapper.describe(v.type)} as a value"); return null }
+            val type = TypeMapper.arraySlice(v.type) ?: run { unsupported(v, "vararg of ${TypeMapper.describe(v.type)} as a value"); return null }
             val single = varargParts(v).singleOrNull()
             if (single == null || !single.spread) return sliceOf(v, type, p)
             val (g, copied) = spreadSlice(single.expr, v.varargElementType) ?: return null
@@ -5903,6 +7846,11 @@ class IrToGo(
             if ((c.fn as? Ident)?.name != "append" || !c.ellipsis || c.args.size != 2) return null
             val base = c.args[0] as? CompositeLit ?: return null
             return if (base.type is GoType.Slice && base.elts.isEmpty()) c.args[1] else null
+        }
+
+        override fun spreadGroup(e: IrVararg, elem: IrType): GoExpr? {
+            val type = goType(e, elem) ?: return null
+            return sliceOf(e, GoType.Slice(type), pos(e), elem)
         }
 
         override fun spreadAs(e: IrExpression, elem: IrType): GoExpr? = spreadSlice(e, elem)?.let { (g, copied) -> if (copied) uncopied(g) else g }
@@ -5933,7 +7881,7 @@ class IrToGo(
          * ([elementWidenProblem]) have no such copy: a diagnostic. Any other pair is the array as it is (same Go type, or no conversion known: Go reports it).
          */
         private fun spreadSlice(e: IrExpression, elem: IrType): Pair<GoExpr, Boolean>? {
-            val g = expr(e) ?: return null
+            val g = arrayValues(e.type,expr(e) ?: return null,pos(e))
             val a = (e.type as? IrSimpleType)?.takeIf { TypeMapper.fqName(it) == "kotlin.Array" }?.let { (it.arguments.singleOrNull() as? IrTypeProjection)?.type } ?: return g to false
             val ga = TypeMapper.map(a) ?: return g to false
             val gb = TypeMapper.map(elem) ?: return g to false
@@ -5953,11 +7901,36 @@ class IrToGo(
             }
         }
 
+        private fun arrayValue(value: GoExpr, receiver: IrType, p: SourcePos?): GoExpr {
+            if (!kotlinGo) return value
+            val signed = when(TypeMapper.fqName(receiver)) {
+                "kotlin.IntArray" -> "int"
+                "kotlin.UIntArray" -> "uint"
+                else -> return value
+            }
+            return Conversion(GoType.Named(null,signed),Conversion(GoType.Named(null,signed+"32"),value,p),p)
+        }
+
+        private fun arrayIndex(index: IrExpression): GoExpr? {
+            val value = expr(index) ?: return null
+            if (!kotlinGo || index is IrGetValue || index is IrConst && (index.value as? Int)?.let { it >= 0 } == true)
+                return value
+            // A constant negative subscript is a compile error in Go. Kotlin
+            // observes it at the access, after the right-hand side of a store.
+            return Call(Selector(Ident(imports.use(Templates.RT)), "ArrayIndex", pos(index)),
+                listOf(value), pos=pos(index))
+        }
+
         private fun arrayOp(c: IrCall, kind: CalleeKind.ArrayOp, p: SourcePos?): GoExpr? {
             val array = expr(c.arguments[0] ?: return null) ?: return null
+            if (TypeMapper.isReferenceArray(c.arguments[0]!!.type)) return when (kind.op) {
+                "size" -> Call(Selector(array,"Len",p),pos=p)
+                "get" -> Call(Selector(array,"Get",p),listOf(arrayIndex(c.arguments[1] ?: return null) ?: return null),pos=p)
+                else -> { unsupported(c,"array store used as a value"); null }
+            }
             return when (kind.op) {
                 "size" -> Call(Ident("len"), listOf(array), pos = p)
-                "get" -> Index(array, listOf(expr(c.arguments[1] ?: return null) ?: return null), p)
+                "get" -> arrayValue(Index(array, listOf(arrayIndex(c.arguments[1] ?: return null) ?: return null), p), c.arguments[0]!!.type,p)
                 else -> { unsupported(c, "array store used as a value"); null }
             }
         }
@@ -5968,7 +7941,11 @@ class IrToGo(
         private fun stringConcat(e: IrExpression, p: SourcePos?): GoExpr? {
             val parts = ArrayList<Templates.Part>()
             if (!templateParts(e, parts)) return null
-            return Templates.concat(parts, p)
+            val joined = Templates.concat(parts, p)
+            if (!kotlinGo || parts.size < 2 || parts.none { it is Templates.Part.Dynamic }) return joined
+            // Two adjacent strings can supply separate halves of a surrogate
+            // pair. Rejoin them before equality, hashing or a Go call.
+            return Call(Selector(Ident(imports.use(Templates.RT)), "CanonicalText", p), listOf(joined), pos=p)
         }
 
         private fun templateParts(e: IrExpression, out: MutableList<Templates.Part>): Boolean {
@@ -5978,14 +7955,24 @@ class IrToGo(
                     return templateParts(e.arguments[0] ?: return false, out) && templateParts(e.arguments[1] ?: return false, out)
                 e is IrConst -> {
                     val unsigned = (e.value as? Number)?.takeIf { TypeMapper.fqName(e.type) in Operators.UNSIGNED }
-                    val text = if (e.value == null) "null" else if (unsigned != null) Operators.unsignedText(unsigned) else Templates.constantText(e.value)
+                    val text = when {
+                        e.value == null -> "null"
+                        unsigned != null -> Operators.unsignedText(unsigned)
+                        kotlinGo && e.value is Char -> e.value.toString()
+                        else -> Templates.constantText(e.value)
+                    }
                     if (text == null) { unsupported(e, "constant ${TypeMapper.describe(e.type)} in a string template"); return false }
-                    if (BasicLit.hasLoneSurrogate(text)) { unsupported(e, "string constant with a lone surrogate (not valid UTF-8; Go strings are UTF-8)"); return false }
+                    if (!kotlinGo && BasicLit.hasLoneSurrogate(text)) { unsupported(e, "string constant with a lone surrogate (not valid UTF-8; Go strings are UTF-8)"); return false }
                     out += Templates.Part.Text(text)
                     return true
                 }
             }
             val fq = (e.type as? IrSimpleType)?.classFqName?.asString()
+            if (kotlinGo && fq?.let(Builtins::isArrayClass) == true) {
+                out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ArrayObjectText"),
+                    listOf(expr(e) ?: return false), pos=pos(e)))
+                return true
+            }
             // P-294: `Unit` (also a read of a `Unit` local) is the text `kotlin.Unit`
             if (e is IrGetObjectValue && TypeMapper.isUnit(e.type)) { out += Templates.Part.Text("kotlin.Unit"); return true }
             if (TypeMapper.isBoxed(e.type)) {
@@ -5998,15 +7985,28 @@ class IrToGo(
                 return true
             }
             // an exception prints `Kind: message` (S4-01): the run-time function (a null one is "null")
-            if (TypeMapper.isException(e.type) || TypeMapper.isTuple(e.type)) { out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(expr(e) ?: return false), pos = pos(e))); return true }
+            if (kotlinGo && TypeMapper.isGoSlice(e.type)) {
+                out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToString"),
+                    listOf(goSlices.boxed(e) ?: return false), pos = pos(e)))
+                return true
+            }
+            if (TypeMapper.isException(e.type) || TypeMapper.isTuple(e.type) || TypeMapper.isEntry(e.type)) { out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(expr(e) ?: return false), pos = pos(e))); return true }
             // a value of a type parameter is printed at run time, as an `Any` is (ADR-0003)
             if (TypeMapper.isTypeParam(e.type)) { out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(expr(e) ?: return false), pos = pos(e))); return true }
             // a collection prints `[a, b]` / `{k=v}` (P-10, Q169): the run-time function reads the slice or map
-            if (TypeMapper.isCollection(e.type)) { out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(wholeRead(e) ?: return false), pos = pos(e))); return true }
+            if (fq == "kotlin.collections.RandomAccess" || TypeMapper.isCharSequence(e.type) || TypeMapper.isAnnotation(e.type) || TypeMapper.isRuntime(e.type) || TypeMapper.isRtEnum(e.type) || TypeMapper.isResult(e.type) || TypeMapper.isSequence(e.type) || TypeMapper.isComparator(e.type) || TypeMapper.isCoroutineInterface(e.type)) {
+                out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)),"ToString"), listOf(expr(e) ?: return false),pos=pos(e)))
+                return true
+            }
+            if (TypeMapper.isCollection(e.type)) { out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "CollectionText"), listOf(wholeRead(e) ?: return false), pos = pos(e))); return true }
             // a nullable collection prints `null` for a nil slice or map (ADR-0019), so does a nullable array (P-166)
             if (TypeMapper.isNullableCollection(e.type) || TypeMapper.isNullableArray(e.type)) { out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToStringNull"), listOf(expr(e) ?: return false), pos = pos(e))); return true }
             // P-214: an `Iterable`, nullable or not, prints as println prints it (argFor): rt.ToString of the rt.Iterable value, nil is "null"
-            if (TypeMapper.isIterable(e.type)) { out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(expr(e) ?: return false), pos = pos(e))); return true }
+            if (TypeMapper.isIterable(e.type) || kotlinGo && e.type.classFqName?.asString() == "kotlin.collections.IndexedValue") {
+                out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToString"),
+                    listOf(expr(e) ?: return false), pos = pos(e)))
+                return true
+            }
             // P-211: every other value whose Go type is `any` (`Comparable<*>`, the value type of a mixed `mapOf("n" to 1, "s" to "x")`; `Any?`) is printed at run time
             // as an `Any` is: rt.ToString prints each value as Kotlin does, a box as its value, nil as "null"
             if (TypeMapper.isGoAny(e.type)) { out += Templates.Part.Dynamic(Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(expr(e) ?: return false), pos = pos(e))); return true }
@@ -6085,12 +8085,12 @@ class IrToGo(
          * P-233 (GK-074): the arguments of `f(x)` / `f.invoke(x)` / `f?.invoke(x)` of a function value [c] (the `invoke` [callee] of `kotlin.FunctionN`), each converted
          * to its parameter type in the function type of the receiver as the argument of any other call is ([exprAs]): `(Long?) -> R` takes the box `rt.Ptr(n)`, `(Any?) -> R`
          * the value of a box or nil, `(Shape?) -> R` the nil interface for a nil class, `(List<Any>) -> R` a widened list. The Go func type is the one of the receiver's
-         * Kotlin type, so its type arguments are the parameter types. A receiver whose function type is not known here (a type parameter bounded by one) and a `suspend`
-         * function type (out of P-233) keep the plain arguments.
+         * Kotlin type, so its type arguments are the parameter types. In the joint backend,
+         * suspend function values use the same adapters before entering the next frame.
          */
         private fun invokeArgs(c: IrCall, callee: IrSimpleFunction): List<GoExpr>? {
             val owner = callee.parent as? IrClass
-            val fnType = if (callee.isSuspend || owner == null) null else c.arguments.getOrNull(0)?.type?.let { generics.supertypeOf(it, owner) } as? IrSimpleType
+            val fnType = if ((!kotlinGo && callee.isSuspend) || owner == null) null else c.arguments.getOrNull(0)?.type?.let { generics.supertypeOf(it, owner) } as? IrSimpleType
             val subst = fnType?.let { t ->
                 if (t.arguments.size != owner!!.typeParameters.size) return@let null
                 owner.typeParameters.zip(t.arguments).associate { (tp, a) -> tp.symbol to ((a as? IrTypeProjection)?.type ?: return@let null) }
@@ -6108,11 +8108,14 @@ class IrToGo(
          */
         private fun argFor(a: IrExpression, param: IrType?): GoExpr? {
             // `fmt` prints a slice as `[1 2]`, Kotlin as `[1, 2]`: the run-time function prints a collection as Kotlin does (P-10, Q169)
-            if (TypeMapper.isCollection(a.type)) return Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(wholeRead(a) ?: return null), pos = pos(a))
+            if (TypeMapper.isRuntime(a.type) || TypeMapper.isAnnotation(a.type) || TypeMapper.isRtEnum(a.type) || TypeMapper.isResult(a.type) || TypeMapper.isSequence(a.type) || TypeMapper.isComparator(a.type) || TypeMapper.isCoroutineInterface(a.type)) return Call(Selector(Ident(imports.use(Templates.RT)),"ToString"), listOf(expr(a) ?: return null),pos=pos(a))
+            if (TypeMapper.isCollection(a.type)) return Call(Selector(Ident(imports.use(Templates.RT)), "CollectionText"), listOf(wholeRead(a) ?: return null), pos = pos(a))
             if (TypeMapper.isNullableCollection(a.type) || TypeMapper.isNullableArray(a.type)) return Call(Selector(Ident(imports.use(Templates.RT)), "ToStringNull"), listOf(expr(a) ?: return null), pos = pos(a))
             // P-214: an `Iterable` (the interface rt.Iterable: a list in rt.SliceIterable, a class, a WidenIterable view) prints its toString, a nil one `null`
             // (fmt printed `<nil>`); rt.ToString reads the slice of a list, asks a class (or the source of a view) for its String()
-            if (TypeMapper.isIterable(a.type)) return Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(expr(a) ?: return null), pos = pos(a))
+            if (kotlinGo && TypeMapper.isGoSlice(a.type))
+                return Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(goSlices.boxed(a) ?: return null), pos = pos(a))
+            if (TypeMapper.isIterable(a.type) || TypeMapper.isEntry(a.type) || TypeMapper.fqName(a.type.makeNotNull()) == "kotlin.collections.IndexedValue") return Call(Selector(Ident(imports.use(Templates.RT)), "ToString"), listOf(expr(a) ?: return null), pos = pos(a))
             if (TypeMapper.fqName(a.type)?.startsWith("kotlin.collections.") == true) { unsupported(a, "${TypeMapper.describe(a.type)} passed as Any? (printing a collection needs its toString, S3-12)"); return null }
             if (a is IrConst && a.value == null) return BasicLit.string("null", pos(a))
             // P-294: `Unit` (also a read of a `Unit` local, UnitLocalsLowering) prints `kotlin.Unit`; fmt would print the `struct{}{}` as `{}`
@@ -6254,6 +8257,9 @@ class IrToGo(
         }
 
         private fun primitive(c: IrCall, kind: CalleeKind.Primitive, p: SourcePos?): GoExpr? {
+            if (kotlinGo) {
+                KotlinGoPrimitives.integer(kind.owner, kind.name, TypeMapper.fqName(c.type))?.let { return kotlinGoCall(it, c, p) }
+            }
             if (kind.owner in Operators.UNSIGNED) wrappedConstUnsigned(c)?.let { return it }
             if (kind.name != "toInt" && kind.name != "toLong") wrappedConstInt(c)?.let { return number(it, p) }
             if (c.arguments.size == 1) foldedConversion(c, kind.name, p)?.let { return it }
@@ -6266,7 +8272,7 @@ class IrToGo(
                 } else g
                 Operand(value, TypeMapper.fqName(a.type), a is IrConst, a is IrConst || a is IrGetValue)
             }
-            return when (val r = Operators.member(kind.owner, kind.name, TypeMapper.fqName(c.type), operands, p, imports)) {
+            return when (val r = Operators.member(kind.owner, kind.name, TypeMapper.fqName(c.type), operands, p, imports, kotlinGo)) {
                 is OpResult.Ok -> r.expr
                 is OpResult.Fail -> { unsupported(c, r.message); null }
             }
@@ -6302,6 +8308,37 @@ class IrToGo(
                 val nullIndex = args.indexOfFirst { (it as? IrConst)?.value == null && it is IrConst }
                 val other = args[1 - maxOf(nullIndex, 0)]
                 if (args.all { it is IrConst && it.value == null }) return Ident(if (kind.op == "==") "true" else "false", p) // null == null
+                if (kotlinGo && nullIndex >= 0 && TypeMapper.isGoSlice(other.type)) {
+                    // A nil Go header is a valid non-null GoSlice. Preserve
+                    // evaluation of a producing call even for a constant test.
+                    val test = Call(Selector(Ident(imports.use(Templates.RT)), "IsNil", p),
+                        listOf(goSlices.boxed(other) ?: return null), pos = p)
+                    return if (kind.op == "!=") Unary("!", test, p) else test
+                }
+                if (kotlinGo && nullIndex < 0 && args.any { TypeMapper.isGoSlice(it.type) }) {
+                    val op = if (c.symbol.owner.name.asString() == "EQEQEQ") "SameReference" else "ObjectEquals"
+                    val same = Call(Selector(Ident(imports.use(Templates.RT)), op, p),
+                        args.map { goSlices.boxed(it) ?: return null }, pos = p)
+                    return if (kind.op == "!=") Unary("!", same, p) else same
+                }
+                if (kotlinGo && nullIndex < 0 && args.all { it.type.classFqName?.asString() == "kotlin.Unit" }) {
+                    // Unit has exactly one non-null value. Preserve both
+                    // evaluations for calls coerced to Unit and compare
+                    // nullability across the boxed and unboxed forms.
+                    val test = Selector(Ident(imports.use(Templates.RT)), "IsNil", p)
+                    val missing = args.map { Call(test,listOf(expr(it) ?: return null),pos=p) }
+                    return Binary(kind.op, missing[0], missing[1], p)
+                }
+                if (kotlinGo && nullIndex<0 && args.all { arg ->
+                    (arg.type as? IrSimpleType)?.classOrNull?.takeIf { it.isBound }?.owner?.let {
+                        it.kotlinFqName.asString()=="kotlin.coroutines.CoroutineContext.Key" || TypeMapper.isContextKey(it)
+                    } == true
+                }) {
+                    val check = if (c.symbol.owner.name.asString()=="EQEQEQ") "SameReference" else "EqualContextKeys"
+                    val same = Call(Selector(Ident(imports.use(Templates.RT)),check,p),
+                        args.map { expr(it) ?: return null }, pos=p)
+                    return if (kind.op=="!=") Unary("!", same, p) else same
+                }
                 // P-244: the null test of a map lookup that is `v, ok := m[k]`: `!ok` / `ok`
                 if (nullIndex >= 0 && other is IrGetValue) splitLookups[other.symbol]?.flag?.let { ok -> return if (kind.op == "==") Unary("!", Ident(ok, p), p) else Ident(ok, p) }
                 // `message == null` of an inlined parameter whose argument was a literal (`assertEquals(1, 2, "text")`): a value of a non-null type is never null, and it has no effect to drop
@@ -6331,8 +8368,75 @@ class IrToGo(
                     return if (kind.op == "!=") Unary("!", eq, p) else eq
                 }
                 if (nullIndex < 0 && TypeMapper.isEnum(args[0].type) && TypeMapper.userClass(args[0].type) === TypeMapper.userClass(args[1].type)) return bin(kind.op, args[0], args[1], p) // an int each
+                // A deque and an ordinary list have different Go carriers,
+                // as do mutable and immutable map entries. Kotlin compares
+                // both pairs through the same collection contracts.
+                if (kotlinGo && nullIndex<0 && (
+                        args.any { TypeMapper.isDeque(it.type) } && args.all { TypeMapper.isDeque(it.type) || TypeMapper.isObjectList(it.type) } ||
+                        args.all { TypeMapper.isEntry(it.type) || it.type.classFqName?.asString()=="kotlin.collections.MutableMap.MutableEntry" }
+                    )) {
+                    val op=if(c.symbol.owner.name.asString()=="EQEQEQ") "SameReference" else "ObjectEquals"
+                    val answer=Call(Selector(Ident(imports.use(Templates.RT)),op),
+                        listOf(expr(args[0])?:return null,expr(args[1])?:return null),pos=p)
+                    return if(kind.op=="!=") Unary("!",answer,p) else answer
+                }
+                if (kotlinGo && nullIndex < 0 && args.any { a ->
+                        TypeMapper.userClass(a.type)?.typeParameters?.any {
+                            it.variance==org.jetbrains.kotlin.types.Variance.OUT_VARIANCE
+                        } == true
+                    }) {
+                    val fn=if(c.symbol.owner.name.asString()=="EQEQEQ") "SameReference" else "ObjectEquals"
+                    val eq=Call(Selector(Ident(imports.use(Templates.RT)),fn),args.map {expr(it)?:return null},pos=p)
+                    return if(kind.op=="!=") Unary("!",eq,p) else eq
+                }
+                if (kotlinGo && nullIndex < 0 && args.any { CollectionBases.field(it.type)!=null }) {
+                    val values = args.map { a ->
+                        val x = expr(a) ?: return null
+                        CollectionBases.field(a.type)?.takeUnless { it == "EntryAccess" || it == "MutableEntry" }?.let { Selector(x,it,pos(a)) } ?: x
+                    }
+                    val op = if (c.symbol.owner.name.asString()=="EQEQEQ") "SameReference" else "ObjectEquals"
+                    val equals = Call(Selector(Ident(imports.use(Templates.RT)), op), values, pos=p)
+                    return if (kind.op=="!=") Unary("!",equals,p) else equals
+                }
+                if (kotlinGo && nullIndex < 0 && args.any {
+                    TypeMapper.isHashed(it.type) || TypeMapper.isResult(it.type) || TypeMapper.isComparator(it.type) || TypeMapper.isSequence(it.type) ||
+                        TypeMapper.isAnnotation(it.type) ||
+                        it.type.classFqName?.asString() == "kotlin.collections.IndexedValue" ||
+                        TypeMapper.isCharSequence(it.type) || it.type.classFqName?.asString() in
+                            setOf("kotlin.text.StringBuilder", "kotlin.text.Appendable")
+                }) {
+                    val op = if (c.symbol.owner.name.asString() == "EQEQEQ") "SameReference" else "ObjectEquals"
+                    val same = Call(Selector(Ident(imports.use(Templates.RT)), op),
+                        args.map { expr(it) ?: return null }, pos=p)
+                    return if (kind.op=="!=") Unary("!",same,p) else same
+                }
+                if (nullIndex < 0 && args.all { TypeMapper.isRuntime(it.type) }) {
+                    val a=expr(args[0]) ?: return null
+                    val b=expr(args[1]) ?: return null
+                    val op = if (c.symbol.owner.name.asString()=="EQEQEQ") "SameReference" else "Equals"
+                    val same=Call(Selector(Ident(imports.use(Templates.RT)),op),listOf(a,b),pos=p)
+                    return if(kind.op=="!=") Unary("!",same,p) else same
+                }
                 if (nullIndex < 0 && TypeMapper.isRtEnum(args[0].type) && TypeMapper.isRtEnum(args[1].type)) return bin(kind.op, args[0], args[1], p) // an rt enum is an int too (S3-28)
                 val identity = c.symbol.owner.name.asString() == "EQEQEQ"
+                if (kotlinGo && nullIndex < 0) {
+                    val left = TypeMapper.goClass(args[0].type)
+                    val native = left?.let { GoStub.of(it) }
+                    if (left != null && left === TypeMapper.goClass(args[1].type) && native != null && native.shape.isNotEmpty()) {
+                        if (native.shape == "pointer") return bin(kind.op, args[0], args[1], p)
+                        if (identity && native.recv == "value") {
+                            unsupported(c, "Go value ${native.name} has no reference identity; use == on comparable values")
+                            return null
+                        }
+                        if (!identity && native.recv == "value") {
+                            if (!native.comparable) {
+                                unsupported(c, "Go type ${native.pkg}.${native.name} is not comparable")
+                                return null
+                            }
+                            if (args.none { it.type.isMarkedNullable() }) return bin(kind.op, args[0], args[1], p)
+                        }
+                    }
+                }
                 // P-78: two values of one named Go integer type (`mode.perm() == FileMode(493)`, `d != Second`) compare with Go's `==`
                 if (nullIndex < 0 && !identity && args.none { it.type.isMarkedNullable() }) {
                     val named = namedGoInteger(args[0].type)
@@ -6340,14 +8444,32 @@ class IrToGo(
                 }
                 if (nullIndex < 0 && !identity) referenceEquality(kind.op, args, p)?.let { return it }
                 // a pointer and an interface value that holds one compare in Go when the pointer's type implements the interface (S3-06)
-                if (identity && nullIndex < 0 && args.all { TypeMapper.userClass(it.type) != null && TypeMapper.isNilable(it.type) }) return bin(kind.op, args[0], args[1], p)
+                if (identity && nullIndex < 0 && args.all { TypeMapper.isException(it.type) || (TypeMapper.userClass(it.type) != null && TypeMapper.isNilable(it.type)) }) return bin(kind.op, args[0], args[1], p)
                 // `this === other` with `other: Any?` (the generated equals of a data class, S3-02): a non-null reference compares with the interface value in Go
-                if (identity && nullIndex < 0 && args.any { TypeMapper.userClass(it.type) != null && !it.type.isMarkedNullable() && TypeMapper.isNilable(it.type) } &&
+                // The joint backend also supports projected receiver views.
+                // A value stored in Any can be a view of this exact object.
+                if (!kotlinGo && identity && nullIndex < 0 && args.any { TypeMapper.userClass(it.type) != null && !it.type.isMarkedNullable() && TypeMapper.isNilable(it.type) } &&
                     args.all { (TypeMapper.userClass(it.type) != null && TypeMapper.isNilable(it.type)) || TypeMapper.isAny(it.type) }) return bin(kind.op, args[0], args[1], p)
+                if (kotlinGo && nullIndex<0 && args.all { a ->
+                        a.type.classFqName?.asString()?.let(Builtins::isArrayClass)==true
+                    }) {
+                    val same=Call(Selector(Ident(imports.use(Templates.RT)), "SameReference"),
+                        listOf(wholeRead(args[0])?:return null,wholeRead(args[1])?:return null),pos=p)
+                    return if(kind.op=="!=")Unary("!",same,p) else same
+                }
                 // P-335 (MK-09): `a === b` of two arrays (Go slices) is the identity of the backing memory: rt.SameArray (same first element and same length)
                 if (identity && nullIndex < 0 && args.all { a -> TypeMapper.fqName(a.type.let { t -> if (t.isMarkedNullable()) t.makeNotNull() else t })?.let(Builtins::isArrayClass) == true }) {
                     val same = Call(Selector(Ident(imports.use(Templates.RT)), "SameArray"), listOf(wholeRead(args[0]) ?: return null, wholeRead(args[1]) ?: return null), pos = p)
                     return if (kind.op == "!=") Unary("!", same, p) else same
+                }
+                if (identity && kotlinGo && nullIndex<0 && args.all { a ->
+                    val g=TypeMapper.map(a.type)
+                    g is GoType.Pointer || g is GoType.Slice || g is GoType.Chan ||
+                        g is GoType.Named && (TypeMapper.isNilable(a.type) || g.name == "Context") ||
+                        TypeMapper.isAny(a.type) || TypeMapper.isInterface(a.type) || TypeMapper.isUnit(a.type) || TypeMapper.isTypeParam(a.type) || TypeMapper.isSequence(a.type)
+                }) {
+                    val same = Call(Selector(Ident(imports.use(Templates.RT)), "SameReference"), listOf(wholeRead(args[0]) ?: return null, wholeRead(args[1]) ?: return null),pos=p)
+                    return if (kind.op=="!=") Unary("!",same,p) else same
                 }
                 if (identity) { unsupported(c, "identity comparison === of ${args.joinToString { TypeMapper.describe(it.type) }} (only references of classes and interfaces of the user's code)"); return null }
             }
@@ -6376,6 +8498,11 @@ class IrToGo(
                     val ops = cmp.arguments.map { a ->
                         val g = a?.let { expr(it) } ?: return null
                         Operand(g, TypeMapper.fqName(a.type), a is IrConst, a is IrConst || a is IrGetValue)
+                    }
+                    if (kotlinGo && ops.all { it.fq=="kotlin.Boolean" }) {
+                        val order = Call(Selector(Ident(imports.use(Templates.RT)), "Compare", p),
+                            ops.map { it.expr }, pos=p)
+                        return Binary(kind.op, order, BasicLit.int(0, p), p)
                     }
                     return Operators.compare(kind.op, ops[0], ops[1], p) ?: run { unsupported(c, "comparison of ${ops.joinToString { it.fq ?: "?" }}"); null }
                 }
@@ -6460,13 +8587,17 @@ class IrToGo(
             val cls = TypeMapper.userClass(a.type)
             val sameClass = cls != null && cls === TypeMapper.userClass(b.type)
             val call: GoExpr = when {
+                kotlinGo && (a.type.classFqName?.asString()?.startsWith("kotlinx.coroutines.")==true ||
+                    b.type.classFqName?.asString()?.startsWith("kotlinx.coroutines.")==true) ->
+                    Call(Selector(Ident(imports.use(Templates.RT)), if(kotlinGo)"ObjectEquals" else "Equals"),
+                        listOf(equalsOperand(a) ?: return null,equalsOperand(b) ?: return null),pos=p)
                 // Pair and Triple are data classes: `equals` compares the components (D20, S2-08)
                 TypeMapper.isTuple(a.type) && TypeMapper.isTuple(b.type) -> {
                     val fn = if (a.type.isMarkedNullable() || b.type.isMarkedNullable()) "EqualsRef" else "Equals"
                     Call(Selector(Ident(imports.use(Templates.RT)), fn), listOf(expr(a) ?: return null, expr(b) ?: return null), pos = p)
                 }
                 TypeMapper.isAny(a.type) || TypeMapper.isAny(b.type) || TypeMapper.isNumber(a.type) || TypeMapper.isNumber(b.type) || TypeMapper.isInterface(a.type) || TypeMapper.isInterface(b.type) || TypeMapper.isTypeParam(a.type) || TypeMapper.isTypeParam(b.type) ->
-                    Call(Selector(Ident(imports.use(Templates.RT)), "Equals"), listOf(equalsOperand(a) ?: return null, equalsOperand(b) ?: return null), pos = p)
+                    Call(Selector(Ident(imports.use(Templates.RT)), if(kotlinGo)"ObjectEquals" else "Equals"), listOf(equalsOperand(a) ?: return null, equalsOperand(b) ?: return null), pos = p)
                 // P-327: a struct form (an interface or pointer inside) or a named slice, map or function type: the generated `Equals`, which compares the property
                 // with Kotlin's `equals` (Go's `==` would compare the interface by identity, or not compile)
                 sameClass && TypeMapper.valueEqualsByMethod(cls) -> Call(Selector(expr(a) ?: return null, "Equals", p), listOf(expr(b) ?: return null), pos = p)
@@ -6538,13 +8669,13 @@ class IrToGo(
             // P-166: a nullable array prints `null` for a nil slice too
             val nullableArray = c.arguments.getOrNull(0)?.type?.let { TypeMapper.isNullableArray(it) } == true
             return when (callee.name.asString()) {
-                "toString" -> Call(Selector(Ident(imports.use(Templates.RT)), if (nullable || nullableArray) "ToStringNull" else "ToString"), listOf(wholeRead(c.arguments[0] ?: return null) ?: return null), pos = p)
+                "toString" -> Call(Selector(Ident(imports.use(Templates.RT)), if (nullable || nullableArray) "ToStringNull" else if (c.arguments.firstOrNull()?.type?.let(TypeMapper::isCollection) == true) "CollectionText" else "ToString"), listOf(wholeRead(c.arguments[0] ?: return null) ?: return null), pos = p)
                 "equals" -> nullsEquality(c.arguments[0] ?: return null, c.arguments[1] ?: return null, p)
-                    ?: Call(Selector(Ident(imports.use(Templates.RT)), if (nullable) "EqualsNull" else "Equals"), listOf(wholeRead(c.arguments[0] ?: return null) ?: return null, wholeRead(c.arguments[1] ?: return null) ?: return null), pos = p)
+                    ?: Call(Selector(Ident(imports.use(Templates.RT)), if (nullable) "EqualsNull" else if (kotlinGo) "ObjectEquals" else "Equals"), listOf(wholeRead(c.arguments[0] ?: return null) ?: return null, wholeRead(c.arguments[1] ?: return null) ?: return null), pos = p)
                 // P-346 (Q809): a null element of a `List<List<Int>?>` hashes as 0, not as the empty list
                 "hashCode" -> nullsOf(c.arguments[0] ?: return null).takeIf { it ushr 1 != 0L }?.let { n ->
                     Call(Selector(Ident(imports.use(Templates.RT)), "HashCodeNulls"), listOf(wholeRead(c.arguments[0] ?: return null) ?: return null, nullsLit(n, p)), pos = p)
-                } ?: Call(Selector(Ident(imports.use(Templates.RT)), if (nullable) "HashCodeNull" else "HashCode"), listOf(wholeRead(c.arguments[0] ?: return null) ?: return null), pos = p)
+                } ?: Call(Selector(Ident(imports.use(Templates.RT)), if (nullable) "HashCodeNull" else if (kotlinGo) "ObjectHash" else "HashCode"), listOf(wholeRead(c.arguments[0] ?: return null) ?: return null), pos = p)
                 else -> { unsupported(c, "call of ${callee.name} on a value of type Any"); null }
             }
         }
@@ -6577,15 +8708,16 @@ private val COLLECTION_CASTS = LIST_CASTS + setOf("kotlin.collections.MutableLis
 
 private val RETYPED_LITERALS = setOf("listOf", "emptyList", "setOf", "mutableSetOf", "emptySet", "mapOf", "mutableMapOf", "emptyMap")
 
-private val VALUE_BUILTINS = setOf("len", "cap", "append", "make", "new", "min", "max", "complex", "real", "imag")
+private val VALUE_BUILTINS = setOf("int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64",
+    "uintptr", "byte", "rune", "bool", "float32", "float64", "complex64", "complex128", "string", "len", "cap", "append", "make", "new", "min", "max", "complex", "real", "imag")
 
 /** P-291: the `fResult` wrappers of rt/gocall.go and the number of results of the Go call each one takes (the `error` included). */
 private val RESULT_WRAPPERS = mapOf("ResultErr" to 1, "ResultOf" to 2, "ResultOfBytes" to 2, "ResultOfPtr" to 2, "ResultOf2" to 3, "ResultOf3" to 4)
 
-private val READ_LOOPS = setOf(GoktOrigins.RANGE_VALUE, GoktOrigins.RANGE_KEY, GoktOrigins.RANGE_PAIR)
+private val READ_LOOPS = setOf(GoktOrigins.RANGE_VALUE, GoktOrigins.RANGE_ENTRY, GoktOrigins.RANGE_KEY, GoktOrigins.RANGE_PAIR)
 
 /** P-346: the rt equality templates that have a `Nulls` form (`rt.ListContains($0, $1)` -> `rt.ListContainsNulls($0, $1, ne, nx)`): group 1 the package, group 2 the name. */
-private val NULLS_FORMS = Regex("""(`github\.com/CaspianVahagn/gokotlin/rt`)\.(ListContains|ListIndexOf|ListLastIndexOf|Equals)\(\$0, \$1\)""")
+private val NULLS_FORMS = Regex("""(`github\.com/evil-kt/kgo/rt`)\.(ListContains|ListIndexOf|ListLastIndexOf|Equals)\(\$0, \$1\)""")
 
 /** The element types whose Go `==` is Kotlin's `equals` (P-176): `slices.Contains` serves their lists. Not `Double` / `Float`: `==` of Go is IEEE, `equals` compares the bits. */
 private val GO_EQUAL_ELEMENTS = setOf(

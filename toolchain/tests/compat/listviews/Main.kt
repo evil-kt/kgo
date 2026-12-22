@@ -1,0 +1,36 @@
+fun append(xs: MutableList<Int>, n: Int) { xs.add(n) }
+fun main() {
+    val xs=mutableListOf(1,2,3,4)
+    val read:List<Int> = xs
+    val reverse:MutableList<Int> = xs.asReversed()
+    append(xs,5)
+    println(read)
+    println(read.size)
+    println(reverse)
+    reverse.add(1,6)
+    reverse[0]=9
+    println(xs)
+    val part=reverse.subList(1,4)
+    println(part)
+    part.add(8)
+    println(part.removeAt(0))
+    println(xs)
+    part.sort()
+    println(xs)
+    println(part)
+    println(xs===read)
+    part.clear()
+    println(xs)
+    println(reverse)
+    val input=intArrayOf(2,5)
+    val fixed=input.asList()
+    input[0]=42
+    println(fixed)
+    val again=xs.asReversed().asReversed()
+    again.add(1,77)
+    println(xs)
+    val q=ArrayDeque(xs)
+    append(q,13)
+    println(q)
+    println(q.toList())
+}

@@ -9,9 +9,9 @@ package gokotlin.internal
 @GoIntrinsic("\$0[\$1]")
 public fun <K, V> Map<K, V>.getOrZero(key: K): V
 
-/** `rt.CopyInto`: the elements [startIndex, endIndex) of the array [source] go to [destination] from [destinationOffset]; the result is [destination] (`copyInto` of every array type). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.CopyInto(\$0, \$1, \$2, \$3, \$4)")
-public fun <A> arrayCopyInto(source: A, destination: A, destinationOffset: Int, startIndex: Int, endIndex: Int): A
+/** `rt.CopyArrayInto`: the elements [startIndex, endIndex) of the array [source] go to [destination] from [destinationOffset]; the result is [destination] (`copyInto` of every array type). */
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.CopyArrayInto(\$0, \$1, \$2, \$3, \$4)")
+public fun <S, A> arrayCopyInto(source: S, destination: A, destinationOffset: Int, startIndex: Int, endIndex: Int): A
 
 /**
  * P-06: the one primitive of the stdlib's sequences. [producer] is the body of a Go `iter.Seq`: it is handed `yield` and calls it for each element,
@@ -38,7 +38,7 @@ public inline fun <T, R> fusedApply(value: T, block: (T) -> R): R = block(value)
 public inline fun <A, B, R> fusedApply2(first: A, second: B, block: (A, B) -> R): R = block(first, second)
 
 /** P-143: the element of a fused `withIndex()` stage that a later stage uses as a whole (`rt.IndexedValue[T]{Index: i, Value: x}`, the Go struct value of [IndexedValue]). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.IndexedValue[\$T0]{Index: \$0, Value: \$1}")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.IndexedValue[\$T0]{Index: \$0, Value: \$1}")
 public fun <T> indexedValue(index: Int, value: T): IndexedValue<T>
 
 /**
@@ -58,5 +58,5 @@ public fun <T> appendAllToFresh(fresh: List<T>, elements: List<T>): MutableList<
  * `gokotlin.fs`'s `forEachLine`): a Kotlin exception that Go returned as the error as it is, any other error as a `GoError`. Called with the `err()` of a Go value, the
  * argument is that Go call itself.
  */
-@gokotlin.GoName(name = "Check", pkg = "github.com/CaspianVahagn/gokotlin/rt", params = "error")
+@gokotlin.GoName(name = "Check", pkg = "github.com/evil-kt/kgo/rt", params = "error")
 public external fun checkGoError(err: GoError?)

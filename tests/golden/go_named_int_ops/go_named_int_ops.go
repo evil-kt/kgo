@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_named_int_ops.kt:7:1

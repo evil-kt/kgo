@@ -134,8 +134,8 @@ func TestGroupReleaseAfterPanic(t *testing.T) {
 		defer g.Release()
 		ctx = g.Context()
 		g.Go(func() {
+			defer sibling.Store(true)
 			<-g.Context().Done()
-			sibling.Store(true)
 		})
 		panic("body failed")
 	})
@@ -148,9 +148,9 @@ func TestGroupReleaseAfterPanic(t *testing.T) {
 	if !sibling.Load() {
 		t.Fatal("Release must wait for the goroutines of the group")
 	}
-	if after := runtime.NumGoroutine(); after > before {
-		t.Fatalf("goroutines %d after, %d before", after, before)
-	}
+	// The child and its defers must already be done. The runtime may
+	// still count the goroutine returning from Group.end after close.
+	settle(t, before)
 }
 
 // Release after Wait changes nothing: the failure was thrown by Wait, and Release does not throw it again.

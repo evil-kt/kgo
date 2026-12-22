@@ -51,6 +51,13 @@ public annotation class GoName(
     val typeParams: String = "",
     val pkgName: String = "",
     val nonNull: String = "",
+    /** Native projection metadata from the selected Go type checker. */
+    val shape: String = "",
+    val comparable: Boolean = false,
+    /** Physical method count for native interfaces. A missing member cannot be ignored. */
+    val methodCount: Int = 0,
+    /** Input/result conversions when K2 converts a lambda to a defined Go func. */
+    val callback: String = "",
 )
 
 /**

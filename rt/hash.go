@@ -2,9 +2,9 @@ package rt
 
 import (
 	"fmt"
+	"github.com/evil-kt/kgo/rt/internal/text16"
 	"math"
 	"reflect"
-	"unicode/utf16"
 )
 
 // The hash helpers of the generated hashCode of a data class (S3-02). Kotlin's hashCode of a value is a 32-bit int; a Go int holds it
@@ -17,7 +17,11 @@ func HashInt(v int) int { return int(int32(v)) }
 // HashLong is `x.hashCode()` of a Long: `(x xor (x ushr 32)).toInt()`.
 func HashLong(v int64) int { return int(int32(v ^ int64(uint64(v)>>32))) }
 
-// HashUInt is `x.hashCode()` of a UByte, UShort or UInt (P-07): the value wrapped to 32 bits, as the Int of the same bits.
+// Narrow unsigned values hash as their signed underlying Kotlin storage.
+func HashUByte(v uint) int  { return int(int8(v)) }
+func HashUShort(v uint) int { return int(int16(v)) }
+
+// HashUInt is the signed Int with the same 32 bits.
 func HashUInt(v uint) int { return int(int32(v)) }
 
 // HashULong is `x.hashCode()` of a ULong: the hash of the Long of the same bits.
@@ -55,7 +59,7 @@ func HashFloat(f float32) int {
 // HashString is `s.hashCode()` of a String: Java's hash over the UTF-16 code units, `s[0]*31^(n-1) + ... + s[n-1]` in 32-bit arithmetic.
 func HashString(s string) int {
 	var h int32
-	for _, u := range utf16.Encode([]rune(s)) {
+	for _, u := range text16.Units(s) {
 		h = 31*h + int32(u)
 	}
 	return int(h)
@@ -76,6 +80,7 @@ type Hasher interface {
 // String. A class instance without hashCode hashes its address, the Go form of Kotlin's identity hash (Q107: it differs per run, as in
 // Kotlin). Any other value panics, rather than returning a hash Kotlin would not.
 func HashCode(v any) int {
+	v = unprojected(v)
 	v = unOpt(v)
 	if isNilValue(v) {
 		return 0
@@ -112,6 +117,26 @@ func HashCode(v any) int {
 	}
 	if rv, ok := collectionOf(v); ok {
 		return collectionHash(rv)
+	}
+	// Enum ordinals and scalar value classes can have a named Go type.
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32:
+		return HashInt(int(rv.Int()))
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32:
+		return HashUInt(uint(rv.Uint()))
+	case reflect.Int64:
+		return HashLong(rv.Int())
+	case reflect.Uint64:
+		return HashULong(rv.Uint())
+	case reflect.String:
+		return HashString(rv.String())
+	case reflect.Bool:
+		return HashBool(rv.Bool())
+	case reflect.Float32:
+		return HashFloat(float32(rv.Float()))
+	case reflect.Float64:
+		return HashDouble(rv.Float())
 	}
 	// the box of a nullable value type (`Int?` is a `*int`, S3-09) hashes its value; a class instance hashes its address
 	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer {

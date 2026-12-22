@@ -3,6 +3,7 @@ package gokotlin.backend.codegen
 import gokotlin.backend.Builtins
 import gokotlin.backend.GoktOrigins
 import gokotlin.backend.TypeMapper
+import gokotlin.backend.PairResults
 import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.Modality
@@ -80,7 +81,7 @@ object GoNameRules {
      * A member that implements a Go interface has the Go name anyway (GoImplements) and is not asked.
      */
     fun breaksStdMethod(goName: String, f: IrSimpleFunction): Boolean {
-        val params = f.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.ExtensionReceiver }
+        val params = f.parameters.filter { it.kind != IrParameterKind.DispatchReceiver }
         val first = params.firstOrNull()?.type?.let { TypeMapper.fqName(it) }
         return when (goName) {
             "WriteByte", "ReadByte", "ReadRune", "GobDecode", "GobEncode", "MarshalJSON", "UnmarshalJSON", "MarshalXML", "UnmarshalXML" -> true
@@ -102,6 +103,8 @@ object GoNameRules {
         "bool", "byte", "rune", "string", "error", "any",
         "int", "int8", "int16", "int32", "int64", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "float32", "float64",
         "true", "false", "nil", "iota", "len", "cap", "append", "copy", "make", "new", "panic", "recover",
+        "min", "max", "clear", "delete", "close", "complex", "real", "imag", "complex64", "complex128",
+        "comparable", "print", "println",
     )
 
     /** Qualifiers of the packages generated code imports; a local of that name would shadow the import. */
@@ -171,7 +174,7 @@ object GoNameRules {
  * calls); then it is escaped with a `_` suffix. The mapping is per top-level declaration, so the same Kotlin name always
  * gets the same Go name inside it.
  */
-class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null, private val goQualifiers: Set<String> = emptySet(), private val keyClasses: Set<IrClass> = emptySet(), private val testFiles: Set<IrFile> = emptySet(), private val exportCheck: Boolean = false, mainGoQualifiers: Set<String> = goQualifiers) {
+class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null, private val goQualifiers: Set<String> = emptySet(), private val keyClasses: Set<IrClass> = emptySet(), private val testFiles: Set<IrFile> = emptySet(), private val exportCheck: Boolean = false, mainGoQualifiers: Set<String> = goQualifiers, val referenceProperties: Boolean = false, private val separateTemporaries: Boolean = false) {
     /** True when the project has several Go packages: `internal` (visible in the whole module) is then exported, a Go package boundary being all that Go knows (S8-02). */
     private val exportInternal: Boolean = packages != null && userFiles.map { it.packageFqName.asString() }.distinct().size > 1
 
@@ -192,6 +195,8 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
     private val throwsOk = HashSet<IrSimpleFunction>()
     /** The Go name of the unexported panicking body of a `@Throws` function (`parseUser`), the exported name being its wrapper; lookups only. */
     private val throwsBodies = HashMap<IrSimpleFunction, String>()
+    private val boundaryBodies = HashMap<IrSimpleFunction, String>()
+    private val tupleMethods = HashMap<IrSimpleFunction, String>()
 
     private val userFileSet: Set<IrFile> = userFiles.toHashSet()
 
@@ -273,6 +278,7 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
             when (val d = e.decl) {
                 is IrSimpleFunction -> functions[d] = e.goName
                 is ThrowsBody -> throwsBodies[d.function] = e.goName
+                is BoundaryBody -> boundaryBodies[d.function] = e.goName
                 is IrProperty -> if ((d.parent as? IrClass)?.let { !it.isCompanion } == true) enumTables[d] = e.goName else properties[d] = e.goName
                 is IrClass -> types[d] = e.goName
                 is ObjectPart -> objectParts[d] = e.goName
@@ -357,7 +363,8 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
     fun inCurrentPackage(d: IrDeclaration): Boolean = current?.let { cur -> d.fileOrNull?.let { goPackageOf(it) == cur.pkg } ?: true } ?: true
 
     /** The Go name of a top-level function, including the custom accessors of a property (`GetX` / `SetX`). */
-    fun top(f: IrSimpleFunction): String? = q(f, functions[f])
+    fun top(f: IrSimpleFunction): String? = q(f, boundaryBodies[f] ?: functions[f])
+    fun boundaryExport(f: IrSimpleFunction): String? = if (f in boundaryBodies) functions[f] else null
 
     /** The Go name of the package variable of a top-level property. */
     fun property(p: IrProperty): String? = q(p, properties[p])
@@ -395,6 +402,7 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
 
     /** The package variable that holds that value (`PCompanion`); null for a companion without supertypes. */
     fun companionObject(comp: IrClass): String? = q(comp, objectParts[ObjectPart(comp, "wvalue")])
+    fun companionAccess(comp: IrClass): String? = q(comp, objectParts[ObjectPart(comp, "waccess")])
 
     /** The `rt.ClassInit` variable of the lazy companion [comp]. */
     fun companionInitVar(comp: IrClass): String? = objectParts[ObjectPart(comp, "clinit")]
@@ -489,14 +497,36 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
     fun lateinitFlag(p: IrProperty): String? = lateinitFlags[p]
 
     /** The Go name of a member function, including the custom accessors of a member property (`X` / `SetX`). */
+    private fun methodName(f: IrSimpleFunction): String? =
+        methods[f] ?: if (f.isFakeOverride) f.overriddenSymbols.firstNotNullOfOrNull { methodName(it.owner) } else null
+
     fun method(f: IrSimpleFunction): String? =
-        methods[f] ?: if (f.isFakeOverride) f.overriddenSymbols.firstNotNullOfOrNull { method(it.owner) } else null
+        tupleMethods[f] ?: methods[f] ?:
+            if (f.isFakeOverride) f.overriddenSymbols.firstNotNullOfOrNull { method(it.owner) } else null
+
+    fun tupleExport(f: IrSimpleFunction): String? = if (f in tupleMethods) methodName(f) else null
 
     /** The package function that holds the body of a default method or default accessor of an interface (`shape_describe`). */
     fun defaultFunction(f: IrSimpleFunction): String? = q(f, functions[f])
 
     /** See [GoNameRules.hasAccessorMethods]. */
-    fun hasAccessorMethods(p: IrProperty): Boolean = GoNameRules.hasAccessorMethods(p)
+    private fun requestsFieldTag(annotation:IrConstructorCall):Boolean {
+        val name=annotation.type.classFqName?.asString() ?: return false
+        if (name=="gokotlin.GoTags" || name=="gokotlin.GoTag" || name=="gokotlin.GoTagRaw" ||
+            name.startsWith("gokotlin.GoTag.")) return true
+        return annotation.type.classOrNull?.takeIf { it.isBound }?.owner?.annotations?.any {
+            it.type.classFqName?.asString()=="gokotlin.GoTags"
+        }==true
+    }
+
+    fun hasAccessorMethods(p: IrProperty): Boolean {
+        if (referenceProperties && TypeMapper.isVolatile(p.backingField)) return true
+        if (referenceProperties && p.visibility == DescriptorVisibilities.PUBLIC) {
+            val owner = p.parent as? IrClass
+            if (owner != null && owner.kind == ClassKind.CLASS && !owner.isValue && !owner.isExternal) return true
+        }
+        return GoNameRules.hasAccessorMethods(p)
+    }
 
     private fun enumOfEntry(c: IrClass): IrClass? = (c.parent as? IrEnumEntry)?.parent as? IrClass ?: (c.parent as? IrClass)
 
@@ -532,7 +562,9 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
     /** The Go name of a local variable, parameter or local function; an unknown or compiler-made declaration keeps its own name. */
     fun local(d: IrDeclaration): String = locals[d] ?: when (d) {
         is IrVariable -> d.name.asString()
-        is IrValueParameter -> d.name.asString()
+        // An inherited extension signature can belong to a fake override
+        // with no body or local name table. K2 calls this parameter <this>.
+        is IrValueParameter -> if (d.kind == IrParameterKind.ExtensionReceiver) receiverName(d.type) else d.name.asString()
         is IrSimpleFunction -> d.name.asString()
         else -> error("not a local declaration: $d")
     }
@@ -573,6 +605,16 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
             val explicit = if (property == null) explicitName(f, exported(f)) else explicitName(property, exported(property))?.let { (if (property.setter === f) "Set" else "Get") + it }
             out += Entry(f, true, base, cased, f.parameters.map { typeName(it.type) }).also { it.setExplicit(explicit) }
             // `@Throws`: the entry above is the exported wrapper, this one the unexported panicking body (P-39)
+            if (referenceProperties && !isWrapper && f.parent is IrFile && exported(f) && f.name.asString() != "main") {
+                val tuple = gokotlin.backend.PairResults.boundary(f) != null
+                val array = TypeMapper.isReferenceArray(f.returnType) ||
+                    f.parameters.any { it.varargElementType == null && TypeMapper.isReferenceArray(it.type) }
+                if (tuple || array) {
+                    val suffix = if (tuple) "Tuple" else "Array"
+                    val internal = "Kgo" + full.replaceFirstChar { it.uppercaseChar() } + suffix
+                    out += Entry(BoundaryBody(f), true, internal, internal, f.parameters.map { typeName(it.type) })
+                }
+            }
             if (f in throwsOk) out += Entry(ThrowsBody(f), true, full, GoNameRules.withCase(full, false), f.parameters.map { typeName(it.type) })
         }
         // a lifted nested class yields to every top-level class (their names never change because a nested class appears) and to earlier nested ones: `BoxItem_2` (ADR-0015)
@@ -630,7 +672,12 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
                     if (d.kind == ClassKind.ENUM_CLASS) enumEntriesOf(d, base, exported, out)
                     // a generic member of a class has no Go method: it is the package function `Box_map(b *Box[T], ...)` (S3-13, ADR-0003)
                     for (m in d.declarations) if (m is IrSimpleFunction && isLifted(m)) {
-                        out += Entry(m, true, base + "_" + memberBase(m), GoNameRules.withCase(base + "_" + memberBase(m), exported && exported(m)), liftedParams(m)).also { it.setExplicit(explicitName(m, exported && exported(m))) }
+                        val functionName = base + "_" + memberBase(m)
+                        val visible = exported && exported(m)
+                        val params = liftedParams(m)
+                        out += Entry(m, true, functionName, GoNameRules.withCase(functionName, visible), params)
+                            .also { it.setExplicit(explicitName(m, visible)) }
+                        tupleEntry(m, visible, functionName, params, out)
                     }
                     // the body of a default method of an interface is a package function `shape_describe(self Shape)`, never exported
                     if (d.kind == ClassKind.INTERFACE) {
@@ -639,7 +686,7 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
                         val prefix = if (shared) base.replaceFirstChar { it.uppercaseChar() } + "_" else GoNameRules.withCase(base, false) + "_"
                         for (m in defaultMethods(d)) {
                             val n = prefix + memberBase(m).let { if (shared) it.replaceFirstChar { c -> c.uppercaseChar() } else it }
-                            out += Entry(m, true, n, n, m.parameters.filter { it.kind == IrParameterKind.Regular }.map { typeName(it.type) }).also { it.protectedPart = shared }
+                            out += Entry(m, true, n, n, m.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.Context }.map { typeName(it.type) }).also { it.protectedPart = shared }
                         }
                     }
                 }
@@ -676,10 +723,16 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
      * for `const val ORIGIN_NAME` (the enum rule [pascal]). Their case follows the class and the member (exported when both are public); overloads are mangled like functions.
      */
     private fun companionEntries(comp: IrClass, base: String, exported: Boolean, out: MutableList<Entry>) {
-        val lazy = isLazyCompanion(comp)
+        val lazy = isLazyCompanion(comp) ||
+            (referenceProperties && (comp.parent as? IrClass)?.kind == ClassKind.ENUM_CLASS)
         // a companion that implements an interface is a value of it: the struct `pCompanionType` and the variable `PCompanion` (P-21, Q193)
-        if (comp.superTypes.any { it.classFqName?.asString() != "kotlin.Any" }) {
-            out += Entry(ObjectPart(comp, "wtype"), false, base + "CompanionType", GoNameRules.withCase(base + "CompanionType", false), emptyList())
+        if (referenceProperties || comp.superTypes.any { it.classFqName?.asString() != "kotlin.Any" }) {
+            val visible = referenceProperties && exportInternal && exported
+            out += Entry(ObjectPart(comp, "wtype"), false, base + "CompanionType", GoNameRules.withCase(base + "CompanionType", visible), emptyList())
+            if (referenceProperties && lazy) {
+                out += Entry(ObjectPart(comp, "waccess"), true, base+"CompanionInstance",
+                    GoNameRules.withCase(base+"CompanionInstance", exported), emptyList())
+            }
             out += Entry(ObjectPart(comp, "wvalue"), false, base + "Companion", GoNameRules.withCase(base + "Companion", exported), emptyList())
         }
         if (lazy) {
@@ -691,8 +744,9 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
             is IrSimpleFunction -> if (!d.isFakeOverride && d.origin != GoktOrigins.INIT_BLOCK) {
                 val explicit = explicitName(d, exported && exported(d))
                 val n = explicit ?: (base + pascal(d.name.asString()))
-                val params = d.parameters.filter { it.kind == IrParameterKind.Regular }.map { typeName(it.type) }
+                val params = d.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.Context }.map { typeName(it.type) }
                 out += Entry(d, true, n, GoNameRules.withCase(n, exported && exported(d)), params).also { it.setExplicit(explicit) }
+                tupleEntry(d, exported && exported(d), n, params, out)
             }
             is IrProperty -> if (d.backingField != null && !d.isFakeOverride) {
                 val explicit = explicitName(d, exported && exported(d))
@@ -714,6 +768,7 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
      * library calls (`mutableListOf()`) have no effect and stay eager package variables.
      */
     private fun isLazyCompanion(comp: IrClass): Boolean {
+        if (referenceProperties && comp.declarations.any { it is IrProperty && it.isDelegated }) return true
         var impure = false
         val visitor = object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) { if (!impure) element.acceptChildren(this, null) }
@@ -759,6 +814,8 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
 
     /** Key of the unexported body of a `@Throws` function, whose own entry is the exported wrapper (P-39). */
     private data class ThrowsBody(val function: IrSimpleFunction)
+    /** Kotlin-facing entry for an array parameter or array/tuple result. */
+    private data class BoundaryBody(val function: IrSimpleFunction)
 
     /** Key of the flag field of a `lateinit` property (P-09). */
     private data class LateinitFlagKey(val property: IrProperty)
@@ -789,6 +846,27 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
             else -> {}
         }
         out += Entry(EnumNamesKey(c), false, lower + "Names", lower + "Names", emptyList())
+        // Constants alone have no observable initialization. Constructors
+        // with effects and companions share a guard across packages.
+        val hasState = c.declarations.any {
+            when (it) {
+                is IrEnumEntry -> it.correspondingClass != null
+                is IrClass -> it.isCompanion
+                is IrProperty -> !it.isFakeOverride && it.backingField != null &&
+                    it.origin != IrDeclarationOrigin.ENUM_CLASS_SPECIAL_MEMBER
+                is IrConstructor -> it.parameters.isNotEmpty() ||
+                    (it.body as? org.jetbrains.kotlin.ir.expressions.IrBlockBody)?.statements?.any { statement ->
+                        statement !is org.jetbrains.kotlin.ir.expressions.IrEnumConstructorCall &&
+                            statement !is org.jetbrains.kotlin.ir.expressions.IrInstanceInitializerCall
+                    } == true
+                else -> false
+            }
+        }
+        if (referenceProperties && hasState) {
+            val ensure = "KgoInit" + base.replaceFirstChar { it.uppercaseChar() } + "Enum"
+            out += Entry(ObjectPart(c, "enumState"), false, lower + "EnumInit", lower + "EnumInit", emptyList())
+            out += Entry(ObjectPart(c, "enumLoad"), true, ensure, GoNameRules.withCase(ensure, exported), emptyList())
+        }
         // P-321, P-323, P-355: the arguments of an entry's own call or of a secondary constructor's `this(...)` that need statements or run code are package variables of
         // the entry: `tagALabel`
         for (e in c.declarations.filterIsInstance<IrEnumEntry>()) for (a in enumArgumentHeads(c, e)) for (p in a.vars) {
@@ -805,7 +883,7 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
             val ec = e.correspondingClass ?: continue
             fun member(f: IrSimpleFunction, name: String) {
                 val n = lower + pascal(e.name.asString()) + name.replaceFirstChar { it.uppercaseChar() }
-                out += Entry(f, true, n, n, f.parameters.filter { it.kind == IrParameterKind.Regular }.map { typeName(it.type) })
+                out += Entry(f, true, n, n, f.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.Context }.map { typeName(it.type) })
             }
             for (d in ec.declarations) when (d) {
                 is IrSimpleFunction -> if (!d.isFakeOverride && d.origin != GoktOrigins.INIT_BLOCK) member(d, GoNameRules.sanitize(d.name.asString()))
@@ -840,6 +918,9 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
     /** The Go constant of an enum entry (`ColorRed`). */
     fun enumEntry(e: IrEnumEntry): String? = q(e, enumEntries[e])
 
+    fun enumState(c: IrClass): String? = objectParts[ObjectPart(c, "enumState")]
+    fun enumInitializer(c: IrClass): String? = q(c, objectParts[ObjectPart(c, "enumLoad")])
+
     /** The package variable `ColorEntries` that holds `Color.entries`. */
     fun enumEntriesVar(c: IrClass): String? = c.declarations.filterIsInstance<IrProperty>().firstOrNull { it.origin == IrDeclarationOrigin.ENUM_CLASS_SPECIAL_MEMBER && it.name.asString() == "entries" }?.let { q(it, enumTables[it]) }
 
@@ -852,13 +933,23 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
     /** True for a generic member function of a class: Go methods cannot have type parameters, so it is lifted to a package function (S3-13). */
     fun isLifted(f: IrSimpleFunction): Boolean {
         val c = f.parent as? IrClass ?: return false
-        return f.typeParameters.isNotEmpty() && !f.isFakeOverride && c.kind == ClassKind.CLASS && !c.isCompanion && f.parameters.none { it.kind == IrParameterKind.ExtensionReceiver }
+        return f.typeParameters.isNotEmpty() && !f.isFakeOverride &&
+            (c.kind == ClassKind.CLASS || referenceProperties && (c.kind == ClassKind.OBJECT || c.kind == ClassKind.ENUM_CLASS)) &&
+            !c.isCompanion && (referenceProperties || f.parameters.none { it.kind == IrParameterKind.ExtensionReceiver })
     }
 
-    private fun liftedParams(m: IrSimpleFunction): List<String> = m.parameters.filter { it.kind == IrParameterKind.Regular }.map { typeName(it.type) }
+    /** Lifted generic members and companion functions share Go's package
+     * namespace, including their reference-preserving tuple entries. */
+    private fun tupleEntry(f: IrSimpleFunction, visible: Boolean, name: String, params: List<String>, out: MutableList<Entry>) {
+        if (!referenceProperties || !visible || PairResults.boundary(f) == null) return
+        val internal = "Kgo" + name.replaceFirstChar { it.uppercaseChar() } + "Tuple"
+        out += Entry(BoundaryBody(f), true, internal, internal, params)
+    }
+
+    private fun liftedParams(m: IrSimpleFunction): List<String> = m.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.Context }.map { typeName(it.type) }
 
     /** The package function of a lifted generic member (`Box_map`), or null when [f] is not one. */
-    fun lifted(f: IrSimpleFunction): String? = if (isLifted(f)) q(f, functions[f]) else null
+    fun lifted(f: IrSimpleFunction): String? = if (isLifted(f)) top(f) else null
 
     /** The base name of a member function or accessor: `describe`, `name` (getter), `setName`. */
     private fun memberBase(f: IrSimpleFunction): String {
@@ -967,6 +1058,10 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
                 is IrClass -> for (m in d.declarations) visit(m, d)
                 is IrProperty -> for (a in listOfNotNull(d.getter, d.setter)) visit(a, owner)
                 is IrSimpleFunction -> if (hasThrows(d) && !d.isFakeOverride) {
+                    // No Go facade is needed when a Kotlin function or its
+                    // enclosing type is private. Kotlin callers still use
+                    // the ordinary exception and return-value conventions.
+                    if (referenceProperties && (!exported(d) || owner != null && !exported(owner))) return
                     val why = throwsProblem(d, owner)
                     if (why == null) throwsOk += d else problem(d, "@Throws on `${d.name}` is not supported: $why")
                 }
@@ -1001,7 +1096,7 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
         is IrClass -> 0
         is ObjectPart -> when (d.part) { "key", "base", "samfunc", "wtype" -> 0; "setself", "clinitfn" -> 2; else -> 1 }
         is IrSimpleFunction -> if (d.origin == GoktOrigins.DEFAULT_ARGUMENT) 3 else 2 // the helper of a default argument (P-230) yields to every declaration of the source
-        is IrConstructor, is ThrowsBody, is InitKey -> 2
+        is IrConstructor, is ThrowsBody, is BoundaryBody, is InitKey -> 2
         else -> if (e.isFunction) 2 else 1
     }
 
@@ -1203,19 +1298,31 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
         val wrapperNames = ArrayList<String>()
         fun method(f: IrSimpleFunction, base: String, exported: Boolean, explicit: String? = null) {
             // the extension receiver of a member extension is a parameter of the method: overloads differ by it (S3-10)
-            val params = f.parameters.filter { it.kind == IrParameterKind.Regular || it.kind == IrParameterKind.ExtensionReceiver }.map { typeName(it.type) }
+            val params = f.parameters.filter { it.kind != IrParameterKind.DispatchReceiver }.map { typeName(it.type) }
             // a member that implements a method of a Go interface (S5-08) has the exact Go name when its signature is the Go one; otherwise a wrapper has it
             val goMethod = GoImplements.stubMethod(f)
             val wrapped = goMethod != null && !GoImplements.isDirect(f, goMethod) && !GoImplements.directMulti(f, goMethod)
             val e = Entry(f, true, base, GoNameRules.withCase(base, exported && !wrapped), params)
             // P-345: a wrapped member, and the fake override of a Kotlin interface that inherits the Go method, is the Kotlin twin `Write_` (exported: the same in every package)
-            e.fixed = if (goMethod != null && !wrapped) goMethod.name else GoImplements.twin(f) ?: f.overriddenSymbols.firstNotNullOfOrNull { method(it.owner) }
+            e.fixed = if (goMethod != null && !wrapped) goMethod.name else GoImplements.twin(f) ?: f.overriddenSymbols.firstNotNullOfOrNull { methodName(it.owner) }
             if (wrapped) wrapperNames += goMethod.name
             e.setExplicit(explicit)
             // P-336 (MK-06): `go vet` (stdmethods) rejects a method named like one of the standard library's (`WriteByte`) whose signature is not that one's
             if (explicit == null && e.fixed == null && GoNameRules.breaksStdMethod(e.cased, f)) e.desired = e.cased + "_" + params.joinToString("_").ifEmpty { "None" }
+            if (referenceProperties && c.isValue && e.cased=="KotlinGoValueClass") e.desired=e.cased+"_"
+            if (TypeMapper.isContextElement(c) && e.cased in setOf("Value","Done","Deadline","Err"))
+                e.desired=e.cased+"_"
             if (StdlibMembers.anyGoName(f) != null || StdlibMembers.overridesThrowable(f)) e.keep = true
             if (!f.isFakeOverride || e.fixed != null) entries += e // what a class inherits from Any is not a method of ours
+            if (referenceProperties && goMethod == null && (exported || e.fixed != null) &&
+                PairResults.boundary(f) != null && (!f.isFakeOverride || e.fixed != null)) {
+                // Resolve both names in the regular member scope. The
+                // Kotlin entry follows the same override chain as the Go one.
+                val internal = "Kgo" + base.replaceFirstChar { it.uppercaseChar() } + "Tuple"
+                entries += Entry(BoundaryBody(f), true, internal, internal, params).also { entry ->
+                    entry.fixed = f.overriddenSymbols.firstNotNullOfOrNull { tupleMethods[it.owner] }
+                }
+            }
             if (f in throwsOk) GoNameRules.sanitize(f.name.asString()).let { own -> entries += Entry(ThrowsBody(f), true, own, GoNameRules.withCase(own, false), params) } // the panicking body of a `@Throws` member (P-39)
         }
         val bodies = ArrayList<IrDeclaration>()
@@ -1240,12 +1347,29 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
                             GoNameRules.withCase(GoNameRules.sanitize(f.name.asString()), true) == GoNameRules.withCase(name, true)
                     }
                     entries += if (!methodsOnly) Entry(d, false, name, GoNameRules.withCase(name, exported(d) && !yields), emptyList()).also { it.setExplicit(explicit) }
-                    else Entry(d, false, GoNameRules.withCase(name, false) + "_", GoNameRules.withCase(name, false) + "_", emptyList())
+                    else {
+                        // Reflection-based Go codecs require exported fields.
+                        // An explicit tag opts a public backing field into this
+                        // ABI, without taking the name of its Kotlin getter.
+                        val tagged=referenceProperties && d.visibility==DescriptorVisibilities.PUBLIC &&
+                            (c.annotations.any(::requestsFieldTag) || d.annotations.any(::requestsFieldTag))
+                        val base=GoNameRules.withCase(name,tagged)+"_"
+                        Entry(d,false,base,base,emptyList())
+                    }
                     if (d.isLateinit && !lateinitNilTest(d)) entries += Entry(LateinitFlagKey(d), false, name + "Set", name + "Set", emptyList())
                 }
                 for (a in listOfNotNull(d.getter, d.setter)) {
                     if (a.origin == IrDeclarationOrigin.DEFAULT_PROPERTY_ACCESSOR && !methodsOnly) continue
-                    method(a, memberBase(a).let { if (d.setter === a) (if (explicit != null) "set" + name.replaceFirstChar { c -> c.uppercaseChar() } else it) else name }, exported(d), explicit?.let { if (d.setter === a) "Set$it" else it })
+                    // A public property may still have a private setter. Keep that
+                    // method callable from the class, but out of the public Go API.
+                    val visible = exported(d) && (!referenceProperties || exported(a))
+                    val base = when {
+                        d.setter !== a -> name
+                        explicit != null -> "set" + name.replaceFirstChar { it.uppercaseChar() }
+                        else -> memberBase(a)
+                    }
+                    val requested = explicit?.let { if (d.setter === a) "Set$it" else it }
+                    method(a, base, visible, requested?.takeIf { visible || !referenceProperties })
                     if (!a.isFakeOverride) bodies += a
                 }
             }
@@ -1273,6 +1397,7 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
             is IrProperty -> fields[d] = e.goName
             is IrSimpleFunction -> if (e.fixed != null || !d.isFakeOverride) methods[d] = e.goName
             is ThrowsBody -> throwsBodies[d.function] = e.goName
+            is BoundaryBody -> tupleMethods[d.function] = e.goName
             is CaptureKey -> captureFields[d] = e.goName
             is LateinitFlagKey -> lateinitFlags[d.property] = e.goName
             else -> {}
@@ -1367,6 +1492,22 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
         }
         // P-245: a name escaped only because of what the code around it MIGHT name (an import, a predeclared or package-level name, the receiver, `ctx`) is a
         // candidate to keep: IrToGo keeps it when the generated Go of its top-level declaration names nothing of that name ([softName])
+        if (separateTemporaries) {
+            // IR temp counters are local to each inlined function. Kotlin
+            // captures a symbol, Go captures the lexically closest name.
+            // Disambiguate all such temps in a tree of nested closures,
+            // including reads inside a lambda nested several levels deeper.
+            val assigned = hashSetOf<IrVariable>()
+            var serial = 0
+            for (d in found) {
+                if (d !is IrVariable || d.origin != IrDeclarationOrigin.IR_TEMPORARY_VARIABLE ||
+                    !d.name.asString().startsWith("_t") || !assigned.add(d)) continue
+                var n: String
+                do { n = "__kgoTemp" + ++serial } while (!fine(n) || n in claimed || n in mapping.values)
+                claimed += n
+                locals[d]=n
+            }
+        }
         val taken = shown.map { locals.getValue(it) }.toHashSet()
         for (d in shown) {
             val name = locals.getValue(d)
@@ -1425,7 +1566,12 @@ class GoNaming(userFiles: List<IrFile>, private val packages: PackageMap? = null
 
     private fun rawName(d: IrDeclaration): String? = when (d) {
         is IrVariable -> d.name.asString()
-        is IrValueParameter -> if (d.kind == IrParameterKind.ExtensionReceiver) "<receiver>" else d.name.asString()
+        is IrValueParameter -> when {
+            d.kind == IrParameterKind.ExtensionReceiver -> "<receiver>"
+            d.name.asString()=="<set-?>" -> "value"
+            d.kind==IrParameterKind.Regular && d.name.asString()=="<this>" -> "receiver"
+            else -> d.name.asString()
+        }
         is IrSimpleFunction -> d.name.asString()
         else -> null
     }

@@ -5,57 +5,121 @@ import (
 	"sync"
 )
 
-// Group is the structured goroutine group of `gokotlin.concurrent.group(ctx) { }` (P-99, ADR-0039): the semantics of golang.org/x/sync/errgroup for
-// Kotlin exceptions, on the standard library only. Every goroutine of the group is recovered: the first failure (an exception thrown by the body, a Go
-// `error` thrown as a GoError, a Go runtime panic as its Kotlin exception) is stored once and cancels the context of the group; Wait waits for all
-// goroutines, cancels the context and throws the stored failure in the goroutine that waits. A body that never fails costs one WaitGroup.Go.
+// Group runs explicitly requested Go goroutines. Kotlin callers can wait by
+// continuation while ordinary Go callers use the completion channel.
 type Group struct {
-	wg      sync.WaitGroup
 	ctx     context.Context
 	cancel  context.CancelFunc
-	once    sync.Once
+	mu      sync.Mutex
+	running int
+	done    chan struct{}
+	waiters map[*suspension]bool
 	failure Throwable
 }
 
-// NewGroup is a group whose context is a child of parent: it is cancelled by the first failure, by Wait, or when parent is. The context stays registered
-// with parent until it is cancelled, so every group must reach Wait or Release: the generated `group { }` defers Release (P-357), which covers a panic of
-// its block before Wait.
 func NewGroup(parent context.Context) *Group {
-	g := &Group{}
-	g.ctx, g.cancel = context.WithCancel(parent)
-	return g
+	ctx, cancel := context.WithCancel(parent)
+	return &Group{ctx: ctx, cancel: cancel}
 }
 
-// Context is the context of the group: the one that the goroutines hand to Go libraries, so that a failed sibling stops them.
 func (g *Group) Context() context.Context { return g.ctx }
 
-// Go runs f in a new goroutine of the group. A panic of f is recovered and becomes the failure of the group if it is the first.
-func (g *Group) Go(f func()) {
-	g.wg.Go(func() {
+func (g *Group) Go(body func()) {
+	g.mu.Lock()
+	if g.running == 0 {
+		g.done = make(chan struct{})
+	}
+	g.running++
+	g.mu.Unlock()
+	go func() {
 		defer func() {
+			var failure Throwable
 			if r := recover(); r != nil {
-				g.once.Do(func() { g.failure = ToThrowable(r) })
-				g.cancel()
+				failure = ToThrowable(r)
 			}
+			g.end(failure)
 		}()
-		f()
-	})
+		body()
+	}()
 }
 
-// Wait waits for every goroutine, cancels the context of the group and throws the first failure, if there was one.
-func (g *Group) Wait() {
-	g.wg.Wait()
-	g.cancel()
-	if g.failure != nil {
-		panic(g.failure)
+func (g *Group) end(failure Throwable) {
+	g.mu.Lock()
+	if failure != nil && g.failure == nil {
+		g.failure = failure
+	}
+	g.running--
+	var listeners map[*suspension]bool
+	if g.running == 0 {
+		close(g.done)
+		listeners, g.waiters = g.waiters, nil
+	}
+	first := g.failure
+	g.mu.Unlock()
+	if failure != nil || len(listeners) > 0 {
+		g.cancel()
+	}
+	for w, report := range listeners {
+		if report {
+			w.resolve(nil, first)
+		} else {
+			w.resolve(nil, nil)
+		}
 	}
 }
 
-// Release ends a group whose block did not reach Wait (a panic of the block): it cancels the context of the group, waits for its goroutines and does not
-// throw their failure, so the panic of the block goes on. After Wait it does nothing: the generated `group { }` defers it (P-357), so that a group that
-// is left by a panic is not kept registered with its parent. Like the end of a Kotlin coroutine scope, it waits for the goroutines, which must return once
-// their context is cancelled.
-func (g *Group) Release() {
+func (g *Group) wait(report bool) {
+	g.mu.Lock()
+	done := g.done
+	g.mu.Unlock()
+	if done != nil {
+		<-done
+	}
 	g.cancel()
-	g.wg.Wait()
+	g.mu.Lock()
+	failure := g.failure
+	g.mu.Unlock()
+	if report && failure != nil {
+		panic(failure)
+	}
+}
+
+func (g *Group) Wait()    { g.wait(true) }
+func (g *Group) Release() { g.cancel(); g.wait(false) }
+
+// WaitFrame is used only for the group extension inside a suspend body.
+// Releasing on the exceptional edge preserves the caller's original failure.
+func (g *Group) WaitFrame(ctx context.Context, report bool) {
+	if !report {
+		g.cancel()
+	}
+	f, ok := ctx.(*Frame)
+	if !ok {
+		g.wait(report)
+		return
+	}
+	g.mu.Lock()
+	if g.running == 0 {
+		failure := g.failure
+		g.mu.Unlock()
+		g.cancel()
+		if report && failure != nil {
+			panic(failure)
+		}
+		return
+	}
+	w := f.pause(false)
+	w.unit = true
+	if g.waiters == nil {
+		g.waiters = make(map[*suspension]bool)
+	}
+	g.waiters[w] = report
+	g.mu.Unlock()
+	stop := context.AfterFunc(f.Context, g.cancel)
+	w.onDispose(func() {
+		stop()
+		g.mu.Lock()
+		delete(g.waiters, w)
+		g.mu.Unlock()
+	})
 }

@@ -2,8 +2,7 @@ package rt
 
 import "fmt"
 
-// CCE is Kotlin's ClassCastException for a cast of a value of the Go type from to the type to (S3-08): the exception that a failed `as` panics
-// with (S4-02, Q100). Its text is `ClassCastException: <from> cannot be cast to <to>`; `from` is the Go type of the value.
+// CCE constructs a ClassCastException from two diagnostic type names.
 func CCE(from, to string) ClassCastException {
 	m := from + " cannot be cast to " + to
 	return NewClassCastException(&m, nil)
@@ -38,10 +37,20 @@ func AsView[T any](x any, to string) T {
 //
 //go:noinline
 func castFail(x any, to string) {
-	if x == nil {
+	if isNilValue(x) {
 		m := "null cannot be cast to non-null type " + to
 		panic(NewNullPointerException(&m, nil))
 	}
+	// Stay off the successful assertion path. Never use a user's toString
+	// or include the value itself in the diagnostic.
+	if k := knownClass(unbox(unOpt(x))); k != nil {
+		from := k.name
+		if from == "" {
+			from = "<anonymous>"
+		}
+		panic(CCE(from, to))
+	}
+	// A foreign Go value can have no Kotlin classifier (e.g. *fs.PathError).
 	panic(CCE(fmt.Sprintf("%T", x), to))
 }
 
@@ -119,4 +128,18 @@ func AsListOrNilCast[T any](x any, to string) []T {
 		return nil
 	}
 	return AsList[T](x, to)
+}
+
+// An unchecked Kotlin function cast defers its argument type check until
+// invocation. Preserve Kotlin boxing and throw a Kotlin exception on mismatch.
+func CastFunctionArgument[T any](value any, target string, nullable bool) T {
+	if isNilValue(value) && !nullable {
+		castFail(nil, target)
+	}
+	defer func() {
+		if recover() != nil {
+			castFail(value, target)
+		}
+	}()
+	return Widen[T](value)
 }

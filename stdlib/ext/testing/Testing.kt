@@ -13,7 +13,7 @@ import go.testing.T
 import gokotlin.GoName
 
 /** `rt.Subtest(t, name, f)`: `t.Run(name, func(st *testing.T) { defer rt.TestRecover(st); f(st) })`. */
-@GoName(name = "Subtest", pkg = "github.com/CaspianVahagn/gokotlin/rt", results = 1)
+@GoName(name = "Subtest", pkg = "github.com/evil-kt/kgo/rt", results = 1)
 external fun rtSubtest(t: T, name: String, f: (T) -> Unit): Boolean
 
 /**

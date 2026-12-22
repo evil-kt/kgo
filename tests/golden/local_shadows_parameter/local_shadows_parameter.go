@@ -7,7 +7,7 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line local_shadows_parameter.kt:5:1

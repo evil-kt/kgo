@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_iface_writer.kt:7:1

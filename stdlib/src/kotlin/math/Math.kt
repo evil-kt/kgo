@@ -6,31 +6,29 @@ import gokotlin.internal.GoIntrinsic
 
 // `kotlin.math` (S2-10): the Double functions are Go `math` calls, the Int / Long ones are Go builtins or inline expressions. Kotlin's
 // `round` rounds half to even, as Go's `math.RoundToEven` does (not `math.Round`, which rounds half away from zero).
-// `Float` overloads are not provided (no Float functions in this stage).
+// Parallel Float overloads and additional functions are generated in Extended.kt.
 
-@get:GoIntrinsic("(math.Pi)")
-public val PI: Double
+public const val PI: Double = 3.141592653589793
 
-@get:GoIntrinsic("(math.E)")
-public val E: Double
+public const val E: Double = 2.718281828459045
 
 @GoIntrinsic("math.Abs(\$0)")
 public fun abs(x: Double): Double
 
 /** The absolute value; `abs` of the smallest `Int` is the smallest `Int` again (two's complement, as in Kotlin). */
-public inline fun abs(x: Int): Int = if (x < 0) -x else x
+public inline fun abs(n: Int): Int = if (n < 0) -n else n
 
 /** The absolute value; `abs` of the smallest `Long` is the smallest `Long` again, as in Kotlin. */
-public inline fun abs(x: Long): Long = if (x < 0L) -x else x
+public inline fun abs(n: Long): Long = if (n < 0L) -n else n
 
 @GoIntrinsic("math.Sqrt(\$0)")
 public fun sqrt(x: Double): Double
 
-@GoIntrinsic("math.Pow(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.KotlinPow(\$0, \$1)")
 public fun Double.pow(x: Double): Double
 
 /** `x.pow(n)` with an `Int` exponent: the exponent is converted to `float64`. */
-@GoIntrinsic("math.Pow(\$0, float64(\$1))")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.KotlinPow(\$0, float64(\$1))")
 public fun Double.pow(n: Int): Double
 
 @GoIntrinsic("math.Floor(\$0)")

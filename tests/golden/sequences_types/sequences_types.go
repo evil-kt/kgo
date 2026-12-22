@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line sequences_types.kt:2:1

@@ -1,28 +1,32 @@
 package kotlin.contracts
 
-/**
- * The contract DSL (P-13, Q138): only the declarations that the frontend reads. A `contract { returns() implies (value != null) }` in the first
- * statement of a function tells the compiler a fact about the arguments after the call (a smart cast). fir2ir drops the call, so nothing of it
- * reaches the backend. `callsInPlace` is not provided.
- */
+// These symbols describe facts consumed by FIR. The contract block itself
+// disappears before executable IR, including for the extended effects.
+@RequiresOptIn
+public annotation class ExperimentalContracts
+@RequiresOptIn
+public annotation class ExperimentalExtendedContracts
+
+public enum class InvocationKind { AT_MOST_ONCE, AT_LEAST_ONCE, EXACTLY_ONCE, UNKNOWN }
+public interface Effect
+public interface ConditionalEffect : Effect
+public interface SimpleEffect : Effect {
+    public infix fun implies(booleanExpression:Boolean):ConditionalEffect
+}
+public interface Returns:SimpleEffect
+public interface ReturnsNotNull:SimpleEffect
+public interface CallsInPlace:Effect
+public interface HoldsIn:Effect
+
 public interface ContractBuilder {
     public fun returns(): Returns
-    public fun returns(value: Any?): Returns
-    public fun returnsNotNull(): ReturnsNotNull
+    public fun returns(value:Any?):Returns
+    public fun returnsNotNull():ReturnsNotNull
+    public fun <R> callsInPlace(lambda:Function<R>, kind:InvocationKind=InvocationKind.UNKNOWN):CallsInPlace
+    public infix fun Boolean.implies(value:ReturnsNotNull)
+    public infix fun <R> Boolean.holdsIn(lambda:Function<R>):HoldsIn
+    public fun <R> returnsResultOf(lambda:Function<R>)
+    public fun <R> returnsParameter(value:R)
 }
 
-public interface Effect
-
-public interface ConditionalEffect : Effect
-
-public interface SimpleEffect {
-    public infix fun implies(booleanExpression: Boolean): ConditionalEffect
-}
-
-public interface Returns : SimpleEffect
-
-public interface ReturnsNotNull : SimpleEffect
-
-/** Declares the contract of the function it is the first statement of. */
-public inline fun contract(builder: ContractBuilder.() -> Unit) {
-}
+public inline fun contract(builder:ContractBuilder.()->Unit) {}

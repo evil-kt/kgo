@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_block.kt:4:1

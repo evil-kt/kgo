@@ -85,7 +85,7 @@ class RangeContainsLowering : GoktLowering {
 
         /** A second occurrence of a constant or a plain read. */
         private fun copy(e: IrExpression): IrExpression = when (e) {
-            is IrConst -> IrConstImpl(e.startOffset, e.endOffset, e.type, e.kind, e.value)
+            is IrConst -> makeConst(e.startOffset, e.endOffset, e.type, e.kind, e.value)
             is IrGetValue -> IrGetValueImpl(e.startOffset, e.endOffset, e.type, e.symbol, null)
             else -> error("only constants and reads are duplicated: $e")
         }

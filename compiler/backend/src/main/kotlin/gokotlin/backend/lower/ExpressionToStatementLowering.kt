@@ -40,6 +40,8 @@ import org.jetbrains.kotlin.ir.util.kotlinFqName
 import org.jetbrains.kotlin.ir.util.resolveFakeOverride
 import org.jetbrains.kotlin.ir.util.statements
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
+import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
+import org.jetbrains.kotlin.ir.visitors.transformChildrenVoid
 import org.jetbrains.kotlin.name.Name
 
 /**
@@ -81,8 +83,78 @@ import org.jetbrains.kotlin.name.Name
  * left alone and reported by IrToGo as unsupported. Returnable blocks only appear with inlining (S2-01).
  */
 class ExpressionToStatementLowering : GoktLowering {
+    // A call with a non-returning operand never invokes its target. Evaluate
+    // only the receivers and arguments through the first such operand. This
+    // includes a throwing lambda after inlining and a suspend call that
+    // never resumes normally. Go cannot consume a void result as a value.
+    private class BottomArguments(val ctx: GoktContext) : IrElementTransformerVoid() {
+        // A top-level initializer still contains returns from inline
+        // lambdas. Process it in its synthetic function after lowerBuilt.
+        override fun visitField(declaration: IrField): IrStatement = declaration
+
+        // A plain enum entry also gets a synthetic initializer function.
+        // Process it in entryArguments after inline returns have been
+        // lowered. An entry with its own class still needs that class's
+        // constructor and member bodies to be visited here.
+        override fun visitEnumEntry(declaration: org.jetbrains.kotlin.ir.declarations.IrEnumEntry): IrStatement {
+            declaration.correspondingClass?.transformChildrenVoid(this)
+            return declaration
+        }
+
+        // An inlined lambda can start by evaluating an argument of
+        // type Nothing, followed by an unreachable result of another type.
+        // Truncate the block before lowering the outer call's arguments.
+        override fun visitContainerExpression(expression: IrContainerExpression): IrExpression {
+            expression.transformChildrenVoid(this)
+            if (expression is IrReturnableBlock) return expression
+            val statements = expression.statements
+            // The loop post is deliberately stored after the user body.
+            // A continue skips the remainder of the body and still runs
+            // that post. countingLoopBody handles its special lifetime.
+            if ((statements.lastOrNull() as? IrSetValue)?.origin == GoktOrigins.RANGE_STEP) return expression
+            for ((i, statement) in statements.withIndex()) {
+                val value = when (statement) {
+                    is IrVariable -> statement.initializer
+                    is IrExpression -> statement
+                    else -> null
+                } ?: continue
+                if (value.type.isNothing() && i < statements.lastIndex) {
+                    statements.subList(i, statements.size).clear()
+                    statements += value
+                    expression.type = ctx.irBuiltIns.nothingType
+                    break
+                }
+            }
+            return expression
+        }
+
+        override fun visitTypeOperator(expression: IrTypeOperatorCall): IrExpression {
+            expression.transformChildrenVoid(this)
+            val arg = expression.argument
+            return if (cannotComplete(arg)) arg else expression
+        }
+
+        override fun visitSetValue(expression: IrSetValue): IrExpression {
+            expression.transformChildrenVoid(this)
+            val rhs = expression.value
+            return if (cannotComplete(rhs)) rhs else expression
+        }
+
+        override fun visitFunctionAccess(expression: IrFunctionAccessExpression): IrExpression {
+            expression.transformChildrenVoid(this)
+            val stop = expression.arguments.indexOfFirst { it != null && cannotComplete(it) }
+            if (stop < 0) return expression
+            val prefix = expression.arguments.take(stop + 1).filterNotNull()
+            if (prefix.size == 1) return prefix.single()
+            return IrBlockImpl(expression.startOffset, expression.endOffset, ctx.irBuiltIns.nothingType, null, prefix)
+        }
+    }
+
     override fun lower(module: IrModuleFragment, ctx: GoktContext) {
-        for (file in module.files) for (d in file.declarations) declaration(d, ctx, file)
+        for (file in module.files) {
+            if (ctx.typedReferences && UserCode.isUser(file)) file.transformChildrenVoid(BottomArguments(ctx))
+            for (d in file.declarations) declaration(d, ctx, file)
+        }
     }
 
     private fun declaration(d: IrDeclaration, ctx: GoktContext, file: IrFile) {
@@ -121,6 +193,7 @@ class ExpressionToStatementLowering : GoktLowering {
         block.statements += IrReturnImpl(init.startOffset, init.endOffset, ctx.irBuiltIns.nothingType, fn.symbol, init)
         fn.body = block
         ReturnableBlocks().lowerBuilt(fn, ctx, file)
+        if (ctx.typedReferences && UserCode.isUser(file)) fn.transformChildrenVoid(BottomArguments(ctx))
         FunctionLowering(fn, ctx, ClosureWrites.of(fn), DeclaredNames.of(fn)).run()
         val single = block.statements.singleOrNull() as? IrReturn
         if (single != null) { body.expression = single.value; return }
@@ -152,6 +225,7 @@ class ExpressionToStatementLowering : GoktLowering {
         block.statements += IrReturnImpl(init.startOffset, init.endOffset, ctx.irBuiltIns.nothingType, fn.symbol, init)
         fn.body = block
         ReturnableBlocks().lowerBuilt(fn, ctx, file)
+        if (ctx.typedReferences && UserCode.isUser(file)) fn.transformChildrenVoid(BottomArguments(ctx))
         FunctionLowering(fn, ctx, ClosureWrites.of(fn), DeclaredNames.of(fn)).run()
         val call = (block.statements.singleOrNull() as? IrReturn)?.value as? IrFunctionAccessExpression
         if (call != null && call.arguments.all { it == null || gokotlin.backend.codegen.entryArgumentPure(it, functions = false) }) { body.expression = call; return }
@@ -558,6 +632,10 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
         e.accept(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
                 if (found) return
+                if (ctx.typedReferences && (element is IrSetValue || element is IrSetField)) {
+                    found = true
+                    return
+                }
                 element.acceptChildren(this, null)
             }
 
@@ -567,12 +645,15 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
             }
 
             override fun visitTypeOperator(expression: IrTypeOperatorCall) {
-                if (expression.operator == IrTypeOperator.IMPLICIT_COERCION_TO_UNIT) (expression.argument as? IrCall)?.let { discarded += it }
+                if (expression.operator == IrTypeOperator.IMPLICIT_COERCION_TO_UNIT) {
+                    if (ctx.typedReferences) { found = true; return }
+                    (expression.argument as? IrCall)?.let { discarded += it }
+                }
                 super.visitTypeOperator(expression)
             }
 
             override fun visitCall(expression: IrCall) {
-                if (hasValueForm(expression) && expression !in discarded) found = true else super.visitCall(expression)
+                if (needsStatements(expression) && expression !in discarded) found = true else super.visitCall(expression)
             }
 
             override fun visitWhen(expression: IrWhen) {
@@ -621,12 +702,29 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
         return found
     }
 
+    // The native Unit ABI returns no Go values. An effect used as an
+    // operand must run in Kotlin order before supplying the Unit object.
+    private fun materializeUnit(e: IrCall) = ctx.typedReferences && e.type.isUnit()
+
+    // A suspend call splits the enclosing expression into two states.
+    // Materialize its result at the IR level so operands() also saves
+    // effectful receivers and indices that would otherwise disappear
+    // into a Go method selector or the left side of an assignment.
+    private fun suspendResult(e: IrCall): Boolean =
+        ctx.typedReferences && e.symbol.owner.isSuspend && !e.type.isNothing() && !e.type.isUnit()
+
+    private fun needsStatements(e: IrCall) = hasValueForm(e) || materializeUnit(e) || suspendResult(e)
+
     /** True when evaluating [e] as a value needs statements before it. */
     private fun hasHoist(e: IrExpression): Boolean {
         var found = false
         e.accept(object : IrVisitorVoid() {
             override fun visitElement(element: IrElement) {
                 if (found) return
+                if (ctx.typedReferences && (element is IrSetValue || element is IrSetField)) {
+                    found = true
+                    return
+                }
                 element.acceptChildren(this, null)
             }
 
@@ -649,7 +747,13 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
             }
 
             override fun visitCall(expression: IrCall) {
-                if (hasValueForm(expression)) found = true else super.visitCall(expression)
+                if (needsStatements(expression)) found = true else super.visitCall(expression)
+            }
+
+            override fun visitTypeOperator(expression: IrTypeOperatorCall) {
+                if (ctx.typedReferences && expression.operator == IrTypeOperator.IMPLICIT_COERCION_TO_UNIT)
+                    found = true
+                else super.visitTypeOperator(expression)
             }
 
             override fun visitMemberAccess(expression: IrMemberAccessExpression<*>) {
@@ -709,7 +813,15 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
             is IrSetValue -> if (s.symbol.owner is IrVariable && pushable(s.value, forReturn = false) && tailWhen(s.value)?.let { jumpingElse(it) } == null) {
                 into(s.value, Store(s.symbol.owner as IrVariable, fresh = false), out)
             } else { s.value = value(s.value, out); out += s }
-            is IrSetField -> { s.value = value(s.value, out); out += s }
+            is IrSetField -> {
+                if (ctx.typedReferences && s.receiver != null) {
+                    val args = mutableListOf(s.receiver, s.value)
+                    operands(args, out)
+                    s.receiver = args[0]
+                    s.value = args[1]!!
+                } else s.value = value(s.value, out)
+                out += s
+            }
             // a return of a `Nothing` value (`fun f(): Int = TODO()`) is unreachable: the value is a statement, the return is dropped
             is IrReturn -> if (neverCompletes(s.value)) statement(s.value, out)
             // P-337 (MK-31): `return a ?: B().also { a = it }` is `_t1 := a; if _t1 == nil { _t1 = B(); a = _t1 }; return _t1` (no second temporary for `it`)
@@ -727,7 +839,11 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
                 }
                 out += s
             }
-            is IrThrow -> { s.value = value(s.value, out); out += s }
+            // throw TODO() and throw error(...) already terminate while
+            // evaluating the operand. Do not append a second panic(Unit).
+            is IrThrow -> if (ctx.typedReferences && neverCompletes(s.value)) {
+                statement(s.value, out)
+            } else { s.value = value(s.value, out); out += s }
             is IrTypeOperatorCall ->
                 if (s.operator == IrTypeOperator.IMPLICIT_COERCION_TO_UNIT) statement(s.argument, out)
                 else out += value(s, out)
@@ -739,7 +855,7 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
             is IrBreak, is IrContinue -> out += s
             is IrConst, is IrGetValue -> {} // a value without effect
             // a statement-template call whose value is dropped stays the one statement (its operands may still need statements)
-            is IrCall -> if (hasValueForm(s)) { operands(s.arguments, out); out += s } else { val v = value(s, out); if (!hasNoEffect(v)) out += v }
+            is IrCall -> if (needsStatements(s)) { operands(s.arguments, out); out += s } else { val v = value(s, out); if (!hasNoEffect(v)) out += v }
             is IrExpression -> { val v = value(s, out); if (!hasNoEffect(v)) out += v }
             else -> out += s
         }
@@ -784,6 +900,15 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
     private fun nameHoistedAfter(v: IrVariable, out: List<IrStatement>, from: Int) {
         val r = (v.initializer as? IrGetValue)?.symbol?.owner as? IrVariable ?: return
         if (v.isVar || (from until out.size).none { out[it] === r } || r.origin != IrDeclarationOrigin.DEFINED || v.origin != IrDeclarationOrigin.DEFINED) return
+        // Hoisting changes the scope of this binding. An inlined
+        // callback can have a parameter with the destination's name.
+        // Giving the accumulator that name would redirect its captured
+        // reads and writes to the callback parameter in Go.
+        if (ctx.typedReferences && !declaredNames.unique(v.name)) return
+        // A subtype such as LinkedHashMap<String, Int> can need a
+        // projected Map<String, *> view. Keep both bindings in that case.
+        if (ctx.typedReferences && r.type != v.type &&
+            TypeMapper.map(r.type)?.let { it == TypeMapper.map(v.type) } != true) return
         if (r.name.asString().startsWith("_t") || r.name.asString().startsWith("<") || v.name.asString().startsWith("_t") || v.name.asString().startsWith("<")) return
         // [r] is one of the locals that this initializer hoisted (not a variable of the user), and the declaration of [v] is its only reader: the name was claimed against the user's variables
         if (!sameGoType(r.type, v.type)) return
@@ -907,7 +1032,7 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
         val stmts = ArrayList<IrStatement>(condPre)
         stmts += exit
         if (body is IrContainerExpression) stmts += body.statements else if (body != null) stmts += body
-        w.condition = IrConstImpl(w.condition.startOffset, w.condition.endOffset, builtIns.booleanType, IrConstKind.Boolean, true)
+        w.condition = makeConst(w.condition.startOffset, w.condition.endOffset, builtIns.booleanType, IrConstKind.Boolean, true)
         w.body = IrBlockImpl(w.startOffset, w.endOffset, builtIns.unitType, null, stmts)
         out += w
     }
@@ -944,7 +1069,7 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
             stmts += exitIfNot(cond, w)
             w.origin = GoktOrigins.DO_WHILE_GOTO
         }
-        w.condition = IrConstImpl(w.condition.startOffset, w.condition.endOffset, builtIns.booleanType, IrConstKind.Boolean, true)
+        w.condition = makeConst(w.condition.startOffset, w.condition.endOffset, builtIns.booleanType, IrConstKind.Boolean, true)
         w.body = IrBlockImpl(w.startOffset, w.endOffset, builtIns.unitType, null, stmts)
         out += w
     }
@@ -1047,6 +1172,7 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
                     read(t, e)
                 }
             }
+            is IrSetValue, is IrSetField -> { statement(e, pre); unitValue(e) }
             is IrThrow -> { statement(e, pre); unitValue(e) }
             is IrContainerExpression -> {
                 if (e.statements.isEmpty()) return unitValue(e)
@@ -1056,7 +1182,18 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
                     else -> { statement(last, pre); unitValue(e) }
                 }
             }
-            is IrTypeOperatorCall -> { e.argument = value(e.argument, pre); e }
+            is IrTypeOperatorCall -> {
+                if (ctx.typedReferences && e.operator == IrTypeOperator.IMPLICIT_COERCION_TO_UNIT) {
+                    // Execute an assignment or a call for its side effects,
+                    // then supply Unit to the enclosing expression. The old
+                    // element returned by MutableList.set must not escape.
+                    statement(e.argument, pre)
+                    unitValue(e)
+                } else {
+                    e.argument = value(e.argument, pre)
+                    e
+                }
+            }
             is IrStringConcatenation -> {
                 val args = e.arguments.toMutableList<IrExpression?>()
                 operands(args, pre, stringified = true)
@@ -1065,7 +1202,17 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
                 e
             }
             is IrCall -> {
-                if (!hasValueForm(e)) { operands(e.arguments, pre, isStringPlus(e)); e }
+                if (materializeUnit(e)) {
+                    operands(e.arguments, pre)
+                    pre += e
+                    unitValue(e)
+                } else if (suspendResult(e)) {
+                    operands(e.arguments, pre)
+                    val result = temp(e.type, e)
+                    result.initializer = e
+                    pre += result
+                    read(result, e)
+                } else if (!hasValueForm(e)) { operands(e.arguments, pre, isStringPlus(e)); e }
                 else {
                     val form = valueForm(e, pre)
                     if (form.before == null) { pre += e; form.after!! }
@@ -1428,8 +1575,22 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
                 break
             }
             if (allJump && (i != from || lowered == null) && flattenable(b.condition)) { chainOf(w, kept, out, target); kept.clear() }
+            if (ctx.typedReferences && (i != from || lowered == null) && cannotComplete(b.condition)) {
+                if (kept.isEmpty()) {
+                    statement(b.condition, out)
+                    return
+                }
+                kept += IrElseBranchImpl(b.startOffset, b.endOffset, trueConst(b), branchBody(b.condition, null))
+                break
+            }
             val condPre = ArrayList<IrStatement>()
             val cond = if (i == from && lowered != null) lowered else value(b.condition, condPre)
+            if (ctx.typedReferences && condPre.lastOrNull()?.let(::terminates)==true) {
+                if (kept.isEmpty()) { out += condPre; return }
+                kept += IrElseBranchImpl(b.startOffset, b.endOffset, trueConst(b),
+                    IrBlockImpl(b.startOffset,b.endOffset,builtIns.unitType,null,condPre))
+                break
+            }
             if (condPre.isNotEmpty() && kept.isNotEmpty()) {
                 // the condition's statements must only run when the earlier conditions failed: nest in else, the statements first
                 val rest = ArrayList<IrStatement>(condPre)
@@ -1765,7 +1926,15 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
         val spec = Builtins.intrinsic(callee) ?: return null
         if (!spec.isStatement) return null
         val owner = (callee.parent as? IrClass)?.kotlinFqName?.asString() ?: return if (c.type == builtIns.unitType) "unit" else null
-        val key = (owner + "." + callee.name.asString()).takeIf { it in valueForms } ?: return if (c.type == builtIns.unitType) "unit" else null
+        val origin = when (owner) {
+            "kotlin.collections.HashMap", "kotlin.collections.LinkedHashMap" -> "kotlin.collections.MutableMap"
+            else -> owner
+        }
+        // An overriding put/remove can return something other than get(key).
+        // The joint runtime performs one virtual call and returns its result.
+        if (ctx.typedReferences && origin == "kotlin.collections.MutableMap" &&
+            callee.name.asString() in setOf("put", "remove")) return null
+        val key = (origin + "." + callee.name.asString()).takeIf { it in valueForms } ?: return if (c.type == builtIns.unitType) "unit" else null
         // an rt.HashSet's Add / Remove is an expression that already returns the Boolean (HashedCollections): no value form, no `!Has` + `Add` (P-138)
         if (key.startsWith("kotlin.collections.MutableSet.") && c.arguments.firstOrNull()?.type?.let { TypeMapper.isHashed(it) } == true) return null
         return key
@@ -1797,7 +1966,7 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
         }
         val cls = (c.symbol.owner.parent as? IrClass) ?: return ValueForm(null, unitValue(c))
         return when (valueForms[key]) {
-            "true" -> ValueForm(null, IrConstImpl(c.startOffset, c.endOffset, builtIns.booleanType, IrConstKind.Boolean, true))
+            "true" -> ValueForm(null, makeConst(c.startOffset, c.endOffset, builtIns.booleanType, IrConstKind.Boolean, true))
             "receiver" -> ValueForm(null, again(0))
             "get" -> ValueForm(call(cls, "get", 0, 1), null)
             "contains" -> ValueForm(call(cls, "contains", 0, 1), null)
@@ -1831,5 +2000,5 @@ private class FunctionLowering(private val fn: IrFunction, private val ctx: Gokt
 
     private fun isTrueConst(e: IrExpression): Boolean = e is IrConst && e.value == true
 
-    private fun trueConst(b: IrBranch): IrExpression = IrConstImpl(b.startOffset, b.endOffset, builtIns.booleanType, IrConstKind.Boolean, true)
+    private fun trueConst(b: IrBranch): IrExpression = makeConst(b.startOffset, b.endOffset, builtIns.booleanType, IrConstKind.Boolean, true)
 }

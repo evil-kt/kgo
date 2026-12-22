@@ -8,7 +8,7 @@ import (
 	"os"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_errors.kt:5:1

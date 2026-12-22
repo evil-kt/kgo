@@ -22,5 +22,17 @@ package gokotlin.internal
  * equals (a data class), an interface, `Any`, a type parameter, a nullable element, a `Double` (`contains`: `slices.Contains` for `Int` / `String`,
  * `rt.ListContains` for a data class or a sealed interface; P-176).
  */
-@Target(AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY_GETTER, AnnotationTarget.CONSTRUCTOR)
+@Target(AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY_GETTER, AnnotationTarget.PROPERTY_SETTER, AnnotationTarget.CONSTRUCTOR)
 public annotation class GoIntrinsic(val target: String, val into: String = "", val statement: Boolean = false, val refTarget: String = "", val unorderedTarget: String = "", val unitTarget: String = "", val equalsTarget: String = "")
+
+/**
+ * Kotlin class implemented by the native runtime. The type arguments retain
+ * Kotlin order. A value type is boxed only when Kotlin needs null, and a
+ * singleton can name its package-level instance.
+ */
+@Target(AnnotationTarget.CLASS)
+internal annotation class GoRuntime(
+    val name: String,
+    val pointer: Boolean = true,
+    val singleton: String = ""
+)

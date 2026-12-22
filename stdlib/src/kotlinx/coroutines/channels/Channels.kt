@@ -1,206 +1,216 @@
-@file:Suppress("NON_ABSTRACT_FUNCTION_WITH_NO_BODY", "NON_MEMBER_FUNCTION_NO_BODY", "MUST_BE_INITIALIZED_OR_BE_ABSTRACT", "MUST_BE_INITIALIZED")
+@file:Suppress("NON_ABSTRACT_FUNCTION_WITH_NO_BODY", "NON_MEMBER_FUNCTION_NO_BODY", "MUST_BE_INITIALIZED_OR_BE_ABSTRACT", "MUST_BE_INITIALIZED", "NOTHING_TO_INLINE")
 
 package kotlinx.coroutines.channels
 
+import kotlin.contracts.*
+
 import gokotlin.internal.GoIntrinsic
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 
-// Channels with the semantics of kotlinx.coroutines on Go channels (ADR-0029 section 6, P-30). `Channel<E>` is the Go `chan E`, `SendChannel<E>` is `chan<- E`
-// and `ReceiveChannel<E>` is `<-chan E` (TypeMapper): the same Go values as the raw `Chan` / `SendChan` / `RecvChan` of package `kotlin` (S5-06), so `asGo()` and
-// `asChannel()` are the identity. What differs is the behaviour of the operations: they are suspend functions that wake up when the coroutine is cancelled,
-// and a closed channel is an exception, not a zero value.
-//
-// The three interfaces are invariant (Q154): a Go channel cannot be copied, so `Channel<Dog>` is not a `ReceiveChannel<Animal>`. `UNLIMITED` and `CONFLATED`
-// are errors, `close(cause)`, `cancel`, `isClosedForSend` and the broadcast channels are not declared (a Go channel has no such mode). There is no `is` / `as` to
-// a channel type (a Go type assertion cannot tell the direction).
+public enum class BufferOverflow { SUSPEND, DROP_OLDEST, DROP_LATEST }
 
-/** The sending end of a channel: the Go `chan<- E`. */
-public interface SendChannel<E> {
-    /**
-     * Sends [element], waiting until a receiver takes it or the buffer has room. Throws a [kotlinx.coroutines.CancellationException] when the coroutine is
-     * cancelled while it waits (a blocked sender unwinds with its scope) and a [ClosedSendChannelException] when the channel is closed.
-     */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Send(ctx, \$0, \$1)")
+public interface SendChannel<in E> {
+    @get:GoIntrinsic("`github.com/evil-kt/kgo/rt`.OnSend(\$0)")
+    public val onSend: kotlinx.coroutines.selects.SelectClause2<E, SendChannel<E>>
+
+    @get:GoIntrinsic("\$0.IsClosedForSend()")
+    public val isClosedForSend: Boolean
+
+    @GoIntrinsic("\$0.Send(ctx, \$1)")
     public suspend fun send(element: E)
-
-    /** Sends [element] if that does not have to wait: the result is a success, a failure (no room) or closed. */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.TrySend(\$0, \$1)")
+    @GoIntrinsic("\$0.TrySend(\$1)")
     public fun trySend(element: E): ChannelResult<Unit>
-
-    /** Closes the channel: receivers get the buffered elements, then [ClosedReceiveChannelException]. True, or false when it was closed already. */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.CloseChannel(\$0)")
-    public fun close(): Boolean
+    @GoIntrinsic("\$0.Close(\$1)")
+    public fun close(cause: Throwable? = null): Boolean
+    @GoIntrinsic("\$0.InvokeOnClose(\$1)")
+    public fun invokeOnClose(handler: (cause: Throwable?) -> Unit)
 }
 
-/** The receiving end of a channel: the Go `<-chan E`. */
-public interface ReceiveChannel<E> {
-    /**
-     * Receives the next element, waiting for one. Throws a [kotlinx.coroutines.CancellationException] when the coroutine is cancelled while it waits and a
-     * [ClosedReceiveChannelException] when the channel is closed and drained.
-     */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Receive(ctx, \$0)")
+public interface ReceiveChannel<out E> {
+    @get:GoIntrinsic("`github.com/evil-kt/kgo/rt`.OnReceiveCatching(\$0)")
+    public val onReceiveCatching: kotlinx.coroutines.selects.SelectClause1<ChannelResult<E>>
+
+    @get:GoIntrinsic("`github.com/evil-kt/kgo/rt`.OnReceive(\$0)")
+    public val onReceive: kotlinx.coroutines.selects.SelectClause1<E>
+
+    @get:GoIntrinsic("\$0.IsClosedForReceive()")
+    public val isClosedForReceive: Boolean
+    @get:GoIntrinsic("\$0.IsEmpty()")
+    public val isEmpty: Boolean
+    @GoIntrinsic("\$0.Receive(ctx)")
     public suspend fun receive(): E
-
-    /** Like [receive], but a closed channel is a closed [ChannelResult], not an exception. */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.ReceiveCatching(ctx, \$0)")
+    @GoIntrinsic("\$0.ReceiveCatching(ctx)")
     public suspend fun receiveCatching(): ChannelResult<E>
-
-    /** Receives an element if there is one at once: the result is a success, a failure (nothing yet) or closed. */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.TryReceive(\$0)")
+    @GoIntrinsic("\$0.TryReceive()")
     public fun tryReceive(): ChannelResult<E>
-
-    /** `for (x in channel)`: receives until the channel is closed and drained; a cancellable loop in a suspend function. */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewChannelIterator(\$0)")
+    @GoIntrinsic("\$0.Iterator()")
     public operator fun iterator(): ChannelIterator<E>
+    @GoIntrinsic("\$0.Cancel(\$1)")
+    public fun cancel(cause: CancellationException? = null)
+
+    @Deprecated("Binary compatibility with earlier channel implementations", level = DeprecationLevel.HIDDEN)
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.CancelChannelWithFailure(\$0,\$1)")
+    public fun cancel(cause: Throwable? = null): Boolean
 }
 
-/** The iterator of a `for` loop over a [ReceiveChannel]: the Go `*rt.ChannelIterator[E]`. */
-public interface ChannelIterator<E> {
-    /** Waits for the next element: false when the channel is closed and drained. */
+public interface ChannelIterator<out E> {
     @GoIntrinsic("\$0.HasNext(ctx)")
     public suspend operator fun hasNext(): Boolean
-
-    /** The element that [hasNext] has found. */
     @GoIntrinsic("\$0.Next()")
     public operator fun next(): E
 }
 
-/**
- * A channel: the Go `chan E`. Make one with `Channel<E>()` (rendezvous: a send waits for the receiver) or `Channel<E>(n)` (a buffer of `n` elements).
- * Invariant: `Channel<Dog>` is not a `ReceiveChannel<Animal>`.
- */
+/** Buffered and rendezvous operations share a queue of resumable continuations. */
 public interface Channel<E> : SendChannel<E>, ReceiveChannel<E> {
     public companion object {
-        /** Capacity 0: a send waits for a receiver. */
         public const val RENDEZVOUS: Int = 0
-
-        /** The default buffer: 64 elements. */
-        public const val BUFFERED: Int = 64
-
-        @Deprecated("Channel.UNLIMITED is not supported: a Go channel has a fixed buffer (ADR-0029 section 6). Use a buffer size.", level = DeprecationLevel.ERROR)
+        public const val DEFAULT_BUFFER_PROPERTY_NAME: String = "kotlinx.coroutines.channels.defaultBuffer"
+        public const val BUFFERED: Int = -2
         public const val UNLIMITED: Int = Int.MAX_VALUE
-
-        @Deprecated("Channel.CONFLATED is not supported: a Go channel has no conflating mode (ADR-0029 section 6). Use a buffer size.", level = DeprecationLevel.ERROR)
         public const val CONFLATED: Int = -1
     }
 }
 
-/** A rendezvous channel, `make(chan E)`. */
-@GoIntrinsic("make(\$R)")
-public fun <E> Channel(): Channel<E>
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewCoroutineChannel[\$T0](\$0,\$1,\$2)")
+public fun <E> Channel(
+    capacity: Int = Channel.RENDEZVOUS,
+    onBufferOverflow: BufferOverflow = BufferOverflow.SUSPEND,
+    onUndeliveredElement: ((E) -> Unit)? = null
+): Channel<E>
 
-/** A channel with a buffer of [capacity] elements, `make(chan E, capacity)` ([Channel.RENDEZVOUS] is 0, [Channel.BUFFERED] 64). */
-@GoIntrinsic("make(\$R, \$0)")
-public fun <E> Channel(capacity: Int): Channel<E>
-
-/**
- * What `receiveCatching`, `trySend` and `tryReceive` give: a success with a value, a failure (nothing to receive, no room to send) or closed. The Go struct
- * `rt.ChannelResult[E]`, used through a pointer like [Result].
- */
 public class ChannelResult<out E> private constructor() {
-    /** True for a success. */
+    public companion object {
+        @kotlinx.coroutines.InternalCoroutinesApi
+        @GoIntrinsic("`github.com/evil-kt/kgo/rt`.ChannelSuccess[\$T0](\$0)")
+        public fun <E> success(value: E): ChannelResult<E>
+        @kotlinx.coroutines.InternalCoroutinesApi
+        @GoIntrinsic("`github.com/evil-kt/kgo/rt`.ChannelFailure[\$T0]()")
+        public fun <E> failure(): ChannelResult<E>
+        @kotlinx.coroutines.InternalCoroutinesApi
+        @GoIntrinsic("`github.com/evil-kt/kgo/rt`.ChannelClosed[\$T0](\$0)")
+        public fun <E> closed(cause: Throwable?): ChannelResult<E>
+    }
+
     @get:GoIntrinsic("!\$0.IsFailure()")
     public val isSuccess: Boolean
-
-    /** True when the operation did not succeed (nothing available, or closed). */
     @get:GoIntrinsic("\$0.IsFailure()")
     public val isFailure: Boolean
-
-    /** True when the channel is closed. */
     @get:GoIntrinsic("\$0.IsClosed()")
     public val isClosed: Boolean
-
-    /** The value of a success (the zero value of anything else). Not in Kotlin's API: the inline extensions below read it. */
     @get:GoIntrinsic("\$0.Value()")
-    public val value: E
-
-    /** Throws what `getOrThrow` throws for a failed result. Not in Kotlin's API: the inline extension below calls it. */
-    @GoIntrinsic("\$0.ThrowFailure()")
-    public fun throwFailure(): Nothing
+    @PublishedApi internal val value: E
+    @GoIntrinsic("\$0.ExceptionOrNull()")
+    public fun exceptionOrNull(): Throwable?
+    public inline fun getOrNull(): E? = if (isSuccess) value else null
+    @PublishedApi
+    @GoIntrinsic("\$0.GetOrThrowForApi(\$1)")
+    internal fun getOrThrowForApi(legacy: Boolean): E
+    public inline fun getOrThrow(): E = getOrThrowForApi(kotlinx.coroutines.legacyCoroutineApi())
+    @GoIntrinsic("\$0.String()")
+    public override fun toString(): String
+    @GoIntrinsic("\$0.Equals(\$1)")
+    public override fun equals(other: Any?): Boolean
+    @GoIntrinsic("\$0.HashCode()")
+    public override fun hashCode(): Int
+}
+public inline fun <E> ChannelResult<E>.getOrElse(onFailure: (Throwable?) -> E): E {
+    contract { callsInPlace(onFailure, InvocationKind.AT_MOST_ONCE) }
+    return if (isSuccess) value else onFailure(exceptionOrNull())
+}
+public inline fun <E> ChannelResult<E>.onSuccess(action: (E) -> Unit): ChannelResult<E> {
+    contract { callsInPlace(action, InvocationKind.AT_MOST_ONCE) }
+    if (isSuccess) action(value)
+    return this
+}
+public inline fun <E> ChannelResult<E>.onFailure(action: (Throwable?) -> Unit): ChannelResult<E> {
+    contract { callsInPlace(action, InvocationKind.AT_MOST_ONCE) }
+    if (isFailure) action(exceptionOrNull())
+    return this
+}
+public inline fun <E> ChannelResult<E>.onClosed(action: (Throwable?) -> Unit): ChannelResult<E> {
+    contract { callsInPlace(action, InvocationKind.AT_MOST_ONCE) }
+    if (isClosed) action(exceptionOrNull())
+    return this
 }
 
-/** The value of a success, null otherwise. */
-public inline fun <E> ChannelResult<E>.getOrNull(): E? = if (isSuccess) value else null
-
-/** The value of a success; throws [ClosedReceiveChannelException] for a closed channel and an [IllegalStateException] for another failure. */
-public inline fun <E> ChannelResult<E>.getOrThrow(): E {
-    if (isFailure) throwFailure()
-    return value
-}
-
-/** `receive()` on a channel that is closed and drained. A [NoSuchElementException], as in Kotlin. */
 public class ClosedReceiveChannelException : NoSuchElementException {
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewClosedReceiveChannelException(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewClosedReceiveChannelException(\$0)")
     public constructor(message: String?) : super(message)
 }
-
-/** `send` to a channel that is closed. An [IllegalStateException], as in Kotlin. */
 public class ClosedSendChannelException : IllegalStateException {
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewClosedSendChannelException(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewClosedSendChannelException(\$0)")
     public constructor(message: String?) : super(message)
 }
 
-/**
- * The `this` of the block of [produce]: the scope of the producing coroutine and the sending end of its channel. The Go `*rt.ProducerScope[E]`, which embeds
- * the `*rt.Scope` (so `launch`, `isActive` and the rest of a [CoroutineScope] work in the block).
- */
-public interface ProducerScope<E> : CoroutineScope, SendChannel<E> {
-    /** The channel that the block sends to. */
-    @get:GoIntrinsic("\$0.Ch")
+public interface ProducerScope<in E> : CoroutineScope, SendChannel<E> {
+    @get:GoIntrinsic("\$0.CoroutineChannel")
     public val channel: SendChannel<E>
-
-    @GoIntrinsic("\$0.Send(ctx, \$1)")
-    override suspend fun send(element: E)
-
-    @GoIntrinsic("\$0.TrySend(\$1)")
-    override fun trySend(element: E): ChannelResult<Unit>
-
-    @GoIntrinsic("\$0.Close()")
-    override fun close(): Boolean
 }
 
-/**
- * Starts [block] as a child coroutine of this scope, which sends to the channel that is returned (rendezvous: the producer waits for the consumer). The
- * channel is closed when the block ends, or when it is cancelled. A failing block fails the scope (the first failure is what the scope throws) and
- * leaves the channel open: the consumers are woken by the cancellation of the scope, not by a close.
- */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Produce(\$0, 0, \$1)")
-public fun <E> CoroutineScope.produce(block: suspend ProducerScope<E>.() -> Unit): ReceiveChannel<E>
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.ProduceChannel(\$0,\$1,\$2,\$3)")
+public fun <E> CoroutineScope.produce(
+    context: CoroutineContext = EmptyCoroutineContext,
+    capacity: Int = 0,
+    @BuilderInference block: suspend ProducerScope<E>.() -> Unit
+): ReceiveChannel<E>
 
-/** Like [produce], with a buffer of [capacity] elements. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Produce(\$0, \$1, \$2)")
-public fun <E> CoroutineScope.produce(capacity: Int, block: suspend ProducerScope<E>.() -> Unit): ReceiveChannel<E>
+@kotlinx.coroutines.InternalCoroutinesApi
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.ProduceWithCompletion(\$0,\$1,\$2,\$3,\$4,\$5)")
+public fun <E> CoroutineScope.produce(
+    context: CoroutineContext = EmptyCoroutineContext,
+    capacity: Int = 0,
+    start: kotlinx.coroutines.CoroutineStart = kotlinx.coroutines.CoroutineStart.DEFAULT,
+    onCompletion: kotlinx.coroutines.CompletionHandler? = null,
+    @BuilderInference block: suspend ProducerScope<E>.() -> Unit
+): ReceiveChannel<E>
 
-/**
- * Calls [action] with each element until the channel is closed and drained. Inline, so the output is the `for` loop (a cancellable one). Unlike Kotlin it does
- * not cancel the channel when [action] throws.
- */
+/** Compatibility with the original positional capacity overload. */
+public inline fun <E> CoroutineScope.produce(bufferSize: Int, noinline block: suspend ProducerScope<E>.() -> Unit): ReceiveChannel<E> =
+    produce(EmptyCoroutineContext, bufferSize, block)
+
+@PublishedApi
+internal inline fun ReceiveChannel<*>.cancelConsumed(cause: Throwable?) {
+    cancel(when (cause) {
+        null -> null
+        is CancellationException -> cause
+        else -> CancellationException("Channel was consumed, consumer had failed", cause)
+    })
+}
+
+public inline fun <E,R> ReceiveChannel<E>.consume(block: ReceiveChannel<E>.() -> R): R {
+    contract { callsInPlace(block, InvocationKind.EXACTLY_ONCE) }
+    var failure: Throwable? = null
+    try { return block() }
+    catch (cause: Throwable) {
+        failure = cause
+        throw cause
+    } finally { cancelConsumed(failure) }
+}
 public suspend inline fun <E> ReceiveChannel<E>.consumeEach(action: (E) -> Unit) {
-    for (element in this) action(element)
+    consume { for (element in this) action(element) }
+}
+public suspend inline fun <E> ReceiveChannel<E>.toList(): List<E> {
+    val result = mutableListOf<E>()
+    consumeEach { result.add(it) }
+    return result
 }
 
-// ------------------------------------------------------------ the raw Go channels (S5-06) and the channels of this package are the same Go values
-
-/** The Go channel `chan E` of this channel: the identity, for Go libraries and the raw `send` / `receive` / `select` of package `kotlin`. */
-@GoIntrinsic("\$0")
+/** Go conversion is explicit. Non-representable buffer policies are rejected. */
+@GoIntrinsic("\$0.AsGo()")
 public fun <E> Channel<E>.asGo(): Chan<E>
-
-/** The Go channel `<-chan E`. */
-@GoIntrinsic("\$0")
+@GoIntrinsic("\$0.AsGoReceive()")
 public fun <E> ReceiveChannel<E>.asGo(): RecvChan<E>
-
-/** The Go channel `chan<- E`. */
-@GoIntrinsic("\$0")
+@GoIntrinsic("\$0.AsGoSend()")
 public fun <E> SendChannel<E>.asGo(): SendChan<E>
-
-/** The coroutine channel of a Go `chan E`: the identity. */
-@GoIntrinsic("\$0")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.FromGoChannel(\$0)")
 public fun <E> Chan<E>.asChannel(): Channel<E>
-
-/** The coroutine channel of a Go `<-chan E`: the identity. */
-@GoIntrinsic("\$0")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.FromGoReceive(\$0)")
 public fun <E> RecvChan<E>.asChannel(): ReceiveChannel<E>
-
-/** The coroutine channel of a Go `chan<- E`: the identity. */
-@GoIntrinsic("\$0")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.FromGoSend(\$0)")
 public fun <E> SendChan<E>.asChannel(): SendChannel<E>
+
+@GoIntrinsic("\$0.AwaitClose(ctx,\$1)")
+public suspend fun ProducerScope<*>.awaitClose(block: () -> Unit = {})

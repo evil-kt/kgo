@@ -21,6 +21,8 @@ type Package struct {
 	Types     []Type  `json:"types"`
 	Funcs     []Func  `json:"funcs"`
 	Values    []Value `json:"values"`
+	// Native is opt-in. Keep schema-v1 consumers and existing golden files unchanged.
+	Native *NativeInfo `json:"native,omitempty"`
 }
 
 // Type is an exported type declaration.
@@ -118,7 +120,10 @@ type Term struct {
 // basic|named|pointer|slice|array|map|chan|func|interface|struct|typeparam;
 // which other keys are set depends on Kind.
 type TypeRef struct {
-	Kind string `json:"kind"`
+	// Non-empty only for a native interface literal with a usable method set.
+	// The portable form remains a literal, with its original members.
+	Projection string `json:"projection,omitempty"`
+	Kind       string `json:"kind"`
 	// Name: basic ("int", "unsafe.Pointer", "untyped int"), named, typeparam.
 	Name string `json:"name,omitempty"`
 	// Pkg: import path of a named type; empty for universe types (error, any).

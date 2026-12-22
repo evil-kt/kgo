@@ -90,6 +90,8 @@ data class FuncDecl(
     override val pos: SourcePos? = null,
     /** The doc comment, one entry per line without the `//` (P-247): written directly above the declaration. */
     val doc: List<String> = emptyList(),
+    /** Internal only. The actual user body has its own trace entry. */
+    val traceBridge: Boolean = false,
 ) : GoDecl {
     init { GoNames.requireIdentifier(name, "function name") }
 }
@@ -166,6 +168,9 @@ data class Assign(
     val op: String,
     val rhs: List<GoExpr>,
     override val pos: SourcePos? = null,
+    /** Optional type of a single inferred local. Used only by continuation
+     * lowering when the binding crosses a split. Not part of Go syntax. */
+    val bindingType: GoType? = null,
 ) : GoStmt {
     init {
         require(op == "=" || op == ":=" || (op.endsWith("=") && op.dropLast(1) in BINARY_PRECEDENCE)) { "bad assign op '$op'" }
@@ -211,6 +216,8 @@ data class For(
 ) : GoStmt
 
 /** `for key, value := range x {}`; [define] picks `:=` over `=`. Both null prints `for range x {}`. */
+enum class RangeSource { INDEXED, LIST, MAP, TEXT, CHANNEL, KEYS, ENTRIES }
+
 data class ForRange(
     val key: GoExpr? = null,
     val value: GoExpr? = null,
@@ -218,6 +225,7 @@ data class ForRange(
     val x: GoExpr,
     val body: Block,
     override val pos: SourcePos? = null,
+    val source: RangeSource = RangeSource.INDEXED,
 ) : GoStmt {
     init { require(value == null || key != null) { "range value needs a key (use _)" } }
 }
@@ -289,8 +297,7 @@ data class BasicLit(val kind: LitKind, val value: String, override val pos: Sour
 
         /**
          * Go interpreted string literal; non-ASCII and control characters are escaped, so output is plain ASCII. Works on code
-         * points: a surrogate pair is one `\U0001f600`. A lone surrogate has no Go spelling ([hasLoneSurrogate] tells beforehand,
-         * callers report it as a diagnostic); it throws here.
+         * points: a surrogate pair is one `\U0001f600`. Unpaired UTF-16 units use escaped WTF-8 bytes to survive substring and indexing.
          */
         fun quote(s: String): String {
             val sb = StringBuilder("\"")
@@ -299,7 +306,6 @@ data class BasicLit(val kind: LitKind, val value: String, override val pos: Sour
                 val cp = s.codePointAt(i)
                 i += Character.charCount(cp)
                 when {
-                    cp in 0xD800..0xDFFF -> throw IllegalArgumentException("a lone surrogate cannot be written as a Go string literal")
                     cp == '"'.code -> sb.append("\\\"")
                     cp == '\\'.code -> sb.append("\\\\")
                     cp == '\n'.code -> sb.append("\\n")
@@ -307,6 +313,7 @@ data class BasicLit(val kind: LitKind, val value: String, override val pos: Sour
                     cp == '\t'.code -> sb.append("\\t")
                     cp < 0x20 || cp == 0x7f -> sb.append("\\x%02x".format(cp))
                     cp < 0x7f -> sb.append(cp.toChar())
+                    cp in 0xd800..0xdfff -> sb.append("\\xed\\x%02x\\x%02x".format(0x80 or ((cp shr 6) and 63), 0x80 or (cp and 63)))
                     cp < 0x10000 -> sb.append("\\u%04x".format(cp))
                     else -> sb.append("\\U%08x".format(cp))
                 }
@@ -340,6 +347,8 @@ data class Call(
     val ellipsis: Boolean = false,
     val targs: List<GoType> = emptyList(),
     override val pos: SourcePos? = null,
+    /** Position of the context argument at a Kotlin suspension site. Removed before encoding. */
+    val suspension: Int = -1,
 ) : GoExpr
 
 data class Selector(val x: GoExpr, val sel: String, override val pos: SourcePos? = null) : GoExpr {

@@ -1,4 +1,4 @@
-// gokt-ext-go: net/http crypto/tls time io encoding/json context strings bytes
+// gokt-ext-go: net/http net/url crypto/tls time io encoding/json context strings bytes
 //
 // P-98 (ADR-0038): the net/http DSL. A compiler-shipped extension source: analysed next to the binding stubs of the Go packages above when a program
 // imports `gokotlin.http`, and every declaration is `inline`, so it emits no Go of its own: a block becomes field assignments on a local, a route
@@ -163,7 +163,7 @@ inline fun Request.query(name: String): String? {
  * The receiver of `client { }` (`httpc.HTTPClient`, a Go type because an extension emits no Go of its own): a [baseUrl] and a [timeout] around `net/http`. The zero value is
  * a usable client. The requests go through `http.DefaultTransport`, a `timeout` of 0 is none.
  */
-@GoName(name = "HTTPClient", pkg = "github.com/CaspianVahagn/gokotlin/rt/httpc")
+@GoName(name = "HTTPClient", pkg = "github.com/evil-kt/kgo/rt/httpc")
 external class HttpClient {
     @GoName(recv = "zero")
     constructor()
@@ -185,7 +185,7 @@ external class HttpClient {
 }
 
 /** The error of a response outside 200..299 (`httpc.HTTPStatusError`): reached through [httpStatus] and [httpBody]. */
-@GoName(name = "HTTPStatusError", pkg = "github.com/CaspianVahagn/gokotlin/rt/httpc")
+@GoName(name = "HTTPStatusError", pkg = "github.com/evil-kt/kgo/rt/httpc")
 external class HttpStatusError {
     @GoName(name = "Status")
     var status: Int

@@ -1,3 +1,6 @@
-# gokt init files are embedded byte for byte (P-118): keep CRLF of gradlew.bat and the wrapper jar untouched
-gokt/init/** -text
-launcher/src/main/resources/init/** -text
+# Golden fixtures may contain source and expected-output bytes significant to the tests.
+tests/golden/** -text
+*.sh text eol=lf
+/kgo text eol=lf
+/toolchain/distribution/activate text eol=lf
+/toolchain/distribution/kgo text eol=lf

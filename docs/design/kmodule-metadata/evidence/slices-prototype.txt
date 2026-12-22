@@ -1,0 +1,30 @@
+Activated MixGo on go1.27.5 and K2 2.5.0
+ok  	github.com/CaspianVahagn/gokotlin/rt	0.018s
+kgo: module demo.local/sliceinfo (imports [], tests false)
+kgo: starting K2
+kgo: zz_kgo_Shapes.bir (31997 bytes)
+kgo: module demo.local/use (imports [demo.local/sliceinfo], tests false)
+kgo: starting K2
+kgo: zz_kgo_Main.bir (56085 bytes)
+metadata kotlin.go.GoSlice<kotlin.go.GoSlice<kotlin.String>>
+metadata kotlin.go.GoSlice<kotlin.String?>
+callable true true
+CALL edited|shared|nil|checked
+OK
+kgo: module demo.local/sliceinfo (imports [], tests false)
+kgo: K2 cache hit
+kgo: zz_kgo_Shapes.bir (31997 bytes)
+kgo: module demo.local/use (imports [demo.local/sliceinfo], tests false)
+kgo: K2 cache hit
+kgo: zz_kgo_Main.bir (56085 bytes)
+metadata kotlin.go.GoSlice<kotlin.go.GoSlice<kotlin.String>>
+metadata kotlin.go.GoSlice<kotlin.String?>
+callable true true
+CALL edited|shared|nil|checked
+OK
+kgo: module demo.local/sliceinfo (imports [], tests false)
+kgo: K2 cache hit
+kgo: zz_kgo_Shapes.bir (31997 bytes)
+kgo: module demo.local/use (imports [demo.local/sliceinfo], tests true)
+kgo: K2 cache hit
+kgo: zz_kgo_Main.bir (56085 bytes)

@@ -6,13 +6,17 @@ import gokotlin.internal.GoIntrinsic
 
 // P-07: the unsigned integers. Like the other primitives their members are bodyless: the backend emits the Go operator or
 // conversion (codegen/Operators.kt). `UByte` / `UShort` / `UInt` / `ULong` are the Go `uint8` / `uint16` / `uint` / `uint64`
-// (D3). `UInt` is 64 bit like `Int` (D1), so its arithmetic wraps at 2^64, not at 2^32 (docs/dialect.md, Unsigned integers).
+// (D3). `UInt` is 32 bits. The mixed compiler narrows results even when Go uint is wider.
 // Operands of different unsigned widths promote as Kotlin does (`UByte + UByte` is `UInt`, anything with a `ULong` is `ULong`).
 // Signed and unsigned operands never mix (a frontend error), `ushr` does not exist (`shr` of an unsigned value is logical).
 // Generated once from a table; edit by hand from here on.
 
 public class UByte private constructor() : Comparable<UByte> {
-    public override fun compareTo(other: UByte): Int
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[uint,int](uint(\$0),uint(\$1))")
+    public operator fun rangeTo(other: UByte): kotlin.ranges.UIntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[uint,int](uint(\$0),uint(\$1))")
+    public operator fun rangeUntil(other: UByte): kotlin.ranges.UIntRange
+    public override operator fun compareTo(other: UByte): Int
     public operator fun compareTo(other: UShort): Int
     public operator fun compareTo(other: UInt): Int
     public operator fun compareTo(other: ULong): Int
@@ -62,8 +66,12 @@ public class UByte private constructor() : Comparable<UByte> {
 }
 
 public class UShort private constructor() : Comparable<UShort> {
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[uint,int](uint(\$0),uint(\$1))")
+    public operator fun rangeTo(other: UShort): kotlin.ranges.UIntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[uint,int](uint(\$0),uint(\$1))")
+    public operator fun rangeUntil(other: UShort): kotlin.ranges.UIntRange
     public operator fun compareTo(other: UByte): Int
-    public override fun compareTo(other: UShort): Int
+    public override operator fun compareTo(other: UShort): Int
     public operator fun compareTo(other: UInt): Int
     public operator fun compareTo(other: ULong): Int
     public operator fun plus(other: UByte): UInt
@@ -114,7 +122,7 @@ public class UShort private constructor() : Comparable<UShort> {
 public class UInt private constructor() : Comparable<UInt> {
     public operator fun compareTo(other: UByte): Int
     public operator fun compareTo(other: UShort): Int
-    public override fun compareTo(other: UInt): Int
+    public override operator fun compareTo(other: UInt): Int
     public operator fun compareTo(other: ULong): Int
     public operator fun plus(other: UByte): UInt
     public operator fun plus(other: UShort): UInt
@@ -138,7 +146,9 @@ public class UInt private constructor() : Comparable<UInt> {
     public operator fun rem(other: ULong): ULong
     public operator fun inc(): UInt
     public operator fun dec(): UInt
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[uint, int](\$0, \$1)")
     public operator fun rangeTo(other: UInt): kotlin.ranges.UIntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[uint, int](\$0, \$1)")
     public operator fun rangeUntil(other: UInt): kotlin.ranges.UIntRange
     public infix fun and(other: UInt): UInt
     public infix fun or(other: UInt): UInt
@@ -159,11 +169,10 @@ public class UInt private constructor() : Comparable<UInt> {
 
     public companion object {
         public const val MIN_VALUE: UInt = 0u
-        // 64 bit like Int (D1), and not a constant: the frontend evaluates unsigned conversions of constants at 32 bit
-        @get:GoIntrinsic("uint(math.MaxUint)")
-        public val MAX_VALUE: UInt
-        public const val SIZE_BYTES: Int = 8
-        public const val SIZE_BITS: Int = 64
+        // Uints use their Kotlin width on all Go host platforms.
+        public const val MAX_VALUE: UInt = 4294967295u
+        public const val SIZE_BYTES: Int = 4
+        public const val SIZE_BITS: Int = 32
     }
 }
 
@@ -171,7 +180,7 @@ public class ULong private constructor() : Comparable<ULong> {
     public operator fun compareTo(other: UByte): Int
     public operator fun compareTo(other: UShort): Int
     public operator fun compareTo(other: UInt): Int
-    public override fun compareTo(other: ULong): Int
+    public override operator fun compareTo(other: ULong): Int
     public operator fun plus(other: UByte): ULong
     public operator fun plus(other: UShort): ULong
     public operator fun plus(other: UInt): ULong
@@ -194,7 +203,9 @@ public class ULong private constructor() : Comparable<ULong> {
     public operator fun rem(other: ULong): ULong
     public operator fun inc(): ULong
     public operator fun dec(): ULong
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[uint64, int64](\$0, \$1)")
     public operator fun rangeTo(other: ULong): kotlin.ranges.ULongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[uint64, int64](\$0, \$1)")
     public operator fun rangeUntil(other: ULong): kotlin.ranges.ULongRange
     public infix fun and(other: ULong): ULong
     public infix fun or(other: ULong): ULong

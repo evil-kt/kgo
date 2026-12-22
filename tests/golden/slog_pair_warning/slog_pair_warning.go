@@ -9,7 +9,7 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line slog_pair_warning.kt:14:1

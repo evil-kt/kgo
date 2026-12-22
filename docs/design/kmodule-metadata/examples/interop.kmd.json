@@ -1,0 +1,168 @@
+{
+  "format": "kotlin-go.kmd",
+  "major": 1,
+  "minor": 0,
+  "requires": [],
+  "module": "demo.local/use",
+  "package": ["demo", "use"],
+  "goPackage": "demo.local/use",
+  "unit": "Interop.kt",
+  "types": [
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Unit"]}},
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Int"]}},
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["String"]}},
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Member"]}
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "demo.local/sliceinfo", "package": ["demo", "shapes"], "path": ["Shapes"]}
+    },
+    {"kind": "function", "params": [1], "result": 2},
+    {"kind": "native", "go": 8},
+    {"kind": "native", "go": 9},
+    {"kind": "native", "go": 10},
+    {"kind": "native", "go": 11},
+    {"kind": "native", "go": 12},
+    {"kind": "native", "go": 13},
+    {"kind": "native", "go": 14},
+    {"kind": "native", "go": 15, "spellings": [1]},
+    {"kind": "native", "go": 16},
+    {"kind": "native", "go": 17, "spellings": [0]},
+    {"kind": "native", "go": 21, "spellings": [2]},
+    {"kind": "native", "go": 22},
+    {"kind": "native", "go": 23},
+    {"kind": "native", "go": 25},
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["String"]},
+      "aliases": [{"module": "demo.local/use", "package": ["demo", "use"], "path": ["Label"]}]
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "collections"], "path": ["List"]},
+      "args": [{"out": 3}]
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "collections"], "path": ["MutableList"]},
+      "args": [{"in": 2}]
+    }
+  ],
+  "declarations": [
+    {"kind": "alias", "visibility": "public", "name": "Label", "type": 2},
+    {
+      "kind": "function",
+      "name": "render",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [
+        {"role": "value", "name": "member", "type": 3},
+        {"role": "value", "name": "shapes", "type": 4},
+        {"role": "value", "name": "name", "type": 20}
+      ],
+      "type": 2
+    },
+    {
+      "kind": "function",
+      "name": "use",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [
+        {"role": "value", "name": "table", "type": 15},
+        {"role": "value", "name": "target", "type": 16},
+        {"role": "value", "name": "record", "type": 17},
+        {"role": "value", "name": "pointer", "type": 18}
+      ],
+      "type": 0
+    },
+    {
+      "kind": "function",
+      "name": "write",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [{"role": "value", "name": "items", "type": 21}, {"role": "value", "name": "dest", "type": 22}],
+      "type": 0
+    },
+    {
+      "kind": "function",
+      "name": "forms",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [
+        {"role": "value", "name": "write", "type": 6},
+        {"role": "value", "name": "also", "type": 7},
+        {"role": "value", "name": "flat", "type": 8},
+        {"role": "value", "name": "local", "type": 9},
+        {"role": "value", "name": "foreign", "type": 10},
+        {"role": "value", "name": "client", "type": 11},
+        {"role": "value", "name": "borrowed", "type": 12}
+      ],
+      "type": 0
+    },
+    {
+      "kind": "function",
+      "name": "hooks",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [
+        {"role": "value", "name": "lambda", "type": 5},
+        {"role": "value", "name": "callback", "type": 13},
+        {"role": "value", "name": "other", "type": 14},
+        {"role": "value", "name": "handler", "type": 19}
+      ],
+      "type": 0
+    }
+  ],
+  "goTypes": [
+    {"kind": "basic", "name": "int"},
+    {"kind": "basic", "name": "string"},
+    {"kind": "slice", "element": 0},
+    {"kind": "interface", "methods": []},
+    {"kind": "map", "key": 1, "value": 3},
+    {"kind": "function", "params": [], "results": [], "variadic": false},
+    {"kind": "function", "params": [2], "results": [1], "variadic": true},
+    {"kind": "function", "params": [2], "results": [1], "variadic": false},
+    {"kind": "interface", "methods": [{"name": "Push", "signature": 6}, {"name": "Reset", "signature": 5}]},
+    {"kind": "interface", "methods": [{"name": "Reset", "signature": 5}, {"name": "Push", "signature": 6}]},
+    {"kind": "interface", "methods": [{"name": "Push", "signature": 7}, {"name": "Reset", "signature": 5}]},
+    {"kind": "interface", "methods": [{"name": "hidden", "signature": 5, "package": "example.test/pipe"}]},
+    {"kind": "interface", "methods": [{"name": "hidden", "signature": 5, "package": "example.test/other"}]},
+    {"kind": "defined", "package": "example.test/pipe", "name": "Client"},
+    {"kind": "pointer", "element": 13},
+    {"kind": "defined", "package": "example.test/pipe", "name": "Callback"},
+    {"kind": "defined", "package": "example.test/pipe", "name": "Other"},
+    {"kind": "defined", "package": "text/template", "name": "FuncMap"},
+    {"kind": "defined", "package": "google.golang.org/protobuf/reflect/protoreflect", "name": "Message"},
+    {"kind": "function", "params": [], "results": [18], "variadic": false},
+    {"kind": "interface", "methods": [{"name": "ProtoReflect", "signature": 19}]},
+    {"kind": "defined", "package": "google.golang.org/protobuf/reflect/protoreflect", "name": "ProtoMessage"},
+    {
+      "kind": "defined",
+      "package": "google.golang.org/protobuf/types/known/wrapperspb",
+      "name": "StringValue"
+    },
+    {"kind": "pointer", "element": 22},
+    {"kind": "function", "params": [0], "results": [1], "variadic": false},
+    {"kind": "defined", "package": "example.test/storage", "name": "Handler", "args": [0]},
+    {"kind": "defined", "package": "@builtin", "name": "error"},
+    {"kind": "function", "params": [0], "results": [0, 26], "variadic": false}
+  ],
+  "goFacts": [
+    {"subject": 13, "methods": [{"name": "Reset", "signature": 5}]},
+    {"subject": 14, "methods": [{"name": "Push", "signature": 6}, {"name": "Reset", "signature": 5}]},
+    {"subject": 15, "methods": [], "underlying": 24},
+    {"subject": 16, "methods": [], "underlying": 24},
+    {"subject": 17, "methods": [], "underlying": 4},
+    {"subject": 21, "methods": [{"name": "ProtoReflect", "signature": 19}], "underlying": 20},
+    {"subject": 22, "methods": []},
+    {"subject": 23, "methods": [{"name": "ProtoReflect", "signature": 19}]},
+    {"subject": 25, "methods": [], "underlying": 27}
+  ],
+  "goAliases": [
+    {"package": "html/template", "name": "FuncMap", "target": 17},
+    {"package": "example.test/pipe", "name": "Alias", "target": 15},
+    {"package": "google.golang.org/protobuf/proto", "name": "Message", "target": 21}
+  ]
+}

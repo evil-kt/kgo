@@ -110,9 +110,11 @@ object Builtins {
     private val ARRAY_CLASSES: Set<String> = linkedSetOf(
         "kotlin.Array", "kotlin.BooleanArray", "kotlin.CharArray", "kotlin.ByteArray", "kotlin.ShortArray",
         "kotlin.IntArray", "kotlin.LongArray", "kotlin.FloatArray", "kotlin.DoubleArray",
+        "kotlin.UByteArray", "kotlin.UShortArray", "kotlin.UIntArray", "kotlin.ULongArray",
     )
     private val ARRAY_FACTORIES: Set<String> = linkedSetOf(
         "arrayOf", "booleanArrayOf", "charArrayOf", "byteArrayOf", "shortArrayOf", "intArrayOf", "longArrayOf", "floatArrayOf", "doubleArrayOf",
+        "ubyteArrayOf", "ushortArrayOf", "uintArrayOf", "ulongArrayOf",
     )
 
     fun isArrayClass(fq: String?): Boolean = fq in ARRAY_CLASSES

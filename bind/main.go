@@ -3,7 +3,7 @@ package main
 import (
 	"os"
 
-	"github.com/CaspianVahagn/gokotlin/bind/internal/app"
+	"github.com/evil-kt/kgo/bind/internal/app"
 )
 
 func main() {

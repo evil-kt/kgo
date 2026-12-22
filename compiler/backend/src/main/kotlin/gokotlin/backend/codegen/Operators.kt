@@ -43,7 +43,7 @@ object Operators {
     private val HASH: Map<String, String> = linkedMapOf(
         "kotlin.Int" to "HashInt", "kotlin.Long" to "HashLong", "kotlin.Short" to "HashInt", "kotlin.Byte" to "HashInt", "kotlin.Char" to "HashChar",
         "kotlin.Boolean" to "HashBool",
-        "kotlin.UInt" to "HashUInt", "kotlin.ULong" to "HashULong", "kotlin.UShort" to "HashUInt", "kotlin.UByte" to "HashUInt", "kotlin.Double" to "HashDouble", "kotlin.Float" to "HashFloat", "kotlin.String" to "HashString",
+        "kotlin.UInt" to "HashUInt", "kotlin.ULong" to "HashULong", "kotlin.UShort" to "HashUShort", "kotlin.UByte" to "HashUByte", "kotlin.Double" to "HashDouble", "kotlin.Float" to "HashFloat", "kotlin.String" to "HashString",
     )
 
     /**
@@ -54,7 +54,7 @@ object Operators {
         return if (resultFq == "kotlin.Float") Conversion(GoType.Named(null, "float32"), zero, pos) else zero
     }
 
-    fun member(owner: String, name: String, resultFq: String?, args: List<Operand>, pos: SourcePos?, imports: ImportRegistry): OpResult {
+    fun member(owner: String, name: String, resultFq: String?, args: List<Operand>, pos: SourcePos?, imports: ImportRegistry, kotlinGo: Boolean = false): OpResult {
         val recv = args[0]
         val other = args.getOrNull(1)
         fun ok(e: GoExpr) = OpResult.Ok(e)
@@ -62,6 +62,10 @@ object Operators {
         if (name in CONVERSIONS) {
             val target = CONVERSIONS.getValue(name)
             if (owner == target) return ok(recv.expr)
+            // Go rejects an out-of-range constant conversion at compile
+            // time. Kotlin narrows to a signed Infinity at runtime.
+            if (kotlinGo && owner == "kotlin.Double" && target == "kotlin.Float")
+                return ok(Call(Selector(Ident(imports.use(Templates.RT)), "NarrowFloat"), listOf(recv.expr), pos=pos))
             // Q38: `Double.toInt()` / `toLong()` saturate and map NaN to 0 (rt.DoubleToInt / DoubleToLong); a constant is folded by the caller
             if ((owner == "kotlin.Double" || owner == "kotlin.Float") && (target == "kotlin.Int" || target == "kotlin.Long") && !recv.isConst) {
                 val arg = if (owner == "kotlin.Float") Conversion(GoType.Named(null, "float64"), recv.expr, pos) else recv.expr
@@ -79,7 +83,8 @@ object Operators {
         }
         // S3-02: `x.hashCode()` of a primitive (the generated hashCode of a data class) is the rt helper of its Kotlin hash
         if (name == "hashCode" && other == null) {
-            val helper = HASH[owner] ?: return fail()
+            val helper = if (!kotlinGo && owner in setOf("kotlin.UByte","kotlin.UShort")) "HashUInt"
+                else HASH[owner] ?: return fail()
             // a Short or Byte is a narrower Go integer: the helper takes the int it widens to (Kotlin hashes it as an Int)
             val arg = when (owner) {
                 "kotlin.Short", "kotlin.Byte" -> Conversion(GoType.Named(null, "int"), recv.expr, pos)
@@ -92,6 +97,10 @@ object Operators {
         if (name == "toString" && other == null) return Templates.toStringExpr(owner, recv.expr, pos, imports)?.let { ok(it) } ?: fail()
         // Q205: an explicit `a.compareTo(b)` is the Go `cmp.Compare` (-1, 0, 1), `rt.CompareStrings` for a String (the JVM difference); a Double / Float follows Kotlin's order (rt.Compare)
         if (name == "compareTo" && other != null && owner != "kotlin.Boolean") return compareCall(owner, recv, other, pos, imports)?.let { ok(it) } ?: fail()
+        if (kotlinGo && other != null && (owner == "kotlin.Boolean" && name == "compareTo" || name=="equals")) {
+            val method = if (name == "equals") "ObjectEquals" else "Compare"
+            return ok(Call(Selector(Ident(imports.use(Templates.RT)), method, pos), listOf(recv.expr, other.expr), pos=pos))
+        }
         if (owner == "kotlin.Boolean") return boolean(name, recv, other, pos)?.let { ok(it) } ?: fail()
         if (resultFq == null) return fail()
         if (owner == CHAR) {

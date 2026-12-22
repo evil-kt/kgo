@@ -6,25 +6,25 @@ import gokotlin.internal.GoIntrinsic
 
 // Map transforms (S2-04, S2-08). The lambda of `mapValues`, `mapKeys` and `Map.filter` takes a `Map.Entry`, the Go struct value `rt.Entry[K, V]`
 // that the loop makes for each pair (no allocation). Like the List transforms, the result is a new map and the loops are inline.
-// The order of the entries of a Go map is random (D14).
+// The native collection backend retains the insertion order of linked maps.
 
-/** A new mutable map with the entries of this one (P-161, GK-020). An inline loop, not `maps.Clone`: a nil map clones to nil, and a copy must be a usable map. */
-public inline fun <K, V> Map<K, V>.toMutableMap(): MutableMap<K, V> {
+/** A fresh mutable map with the entries of this one, widening keys or values if necessary. */
+public inline fun <K, V> Map<out K, V>.toMutableMap(): MutableMap<K, V> {
     val result = mutableMapOf<K, V>()
-    for ((key, value) in this) {
-        result[key] = value
-    }
+    result.putAll(this)
     return result
 }
 
 /** A new map with the entries of this one (a copy, as in Kotlin; P-161, GK-020). */
-public inline fun <K, V> Map<K, V>.toMap(): Map<K, V> = toMutableMap()
+public inline fun <K, V> Map<out K, V>.toMap(): Map<K, V> = toMutableMap()
 
 /** The `Map.Entry` of a key and a value: a Go struct value, made by the loops below only. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Entry[\$T0, \$T1]{Key: \$0, Value: \$1}")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.Entry[\$T0, \$T1]{Key: \$0, Value: \$1}")
 public fun <K, V> mapEntry(key: K, value: V): Map.Entry<K, V>
 
-public inline fun <K, V> Map<K, V>.filter(predicate: (Map.Entry<K, V>) -> Boolean): Map<K, V> {
+internal inline fun <K, V> mapEntryOf(key: K, value: V): Map.Entry<K, V> = mapEntry(key, value)
+
+public inline fun <K, V> Map<out K, V>.filter(predicate: (Map.Entry<K, V>) -> Boolean): Map<K, V> {
     val result = mutableMapOf<K, V>()
     for ((key, value) in this) {
         if (predicate(mapEntry(key, value))) {
@@ -34,7 +34,7 @@ public inline fun <K, V> Map<K, V>.filter(predicate: (Map.Entry<K, V>) -> Boolea
     return result
 }
 
-public inline fun <K, V, R> Map<K, V>.mapValues(transform: (Map.Entry<K, V>) -> R): Map<K, R> {
+public inline fun <K, V, R> Map<out K, V>.mapValues(transform: (Map.Entry<K, V>) -> R): Map<K, R> {
     val result = mutableMapOf<K, R>()
     for ((key, value) in this) {
         result[key] = transform(mapEntry(key, value))
@@ -43,7 +43,7 @@ public inline fun <K, V, R> Map<K, V>.mapValues(transform: (Map.Entry<K, V>) -> 
 }
 
 /** When two entries map to one key the later one wins (the order of a Go map is random, so which one is later is not defined). */
-public inline fun <K, V, R> Map<K, V>.mapKeys(transform: (Map.Entry<K, V>) -> R): Map<R, V> {
+public inline fun <K, V, R> Map<out K, V>.mapKeys(transform: (Map.Entry<K, V>) -> R): Map<R, V> {
     val result = mutableMapOf<R, V>()
     for ((key, value) in this) {
         result[transform(mapEntry(key, value))] = value
@@ -51,7 +51,7 @@ public inline fun <K, V, R> Map<K, V>.mapKeys(transform: (Map.Entry<K, V>) -> R)
     return result
 }
 
-public inline fun <K, V> Map<K, V>.filterKeys(predicate: (K) -> Boolean): Map<K, V> {
+public inline fun <K, V> Map<out K, V>.filterKeys(predicate: (K) -> Boolean): Map<K, V> {
     val result = mutableMapOf<K, V>()
     for ((key, value) in this) {
         if (predicate(key)) {
@@ -62,14 +62,14 @@ public inline fun <K, V> Map<K, V>.filterKeys(predicate: (K) -> Boolean): Map<K,
 }
 
 /** The lambda takes the entry (`forEach { (k, v) -> }` destructures it, `forEach { e -> }` keeps it); the order is that of the Go map (D14). */
-public inline fun <K, V> Map<K, V>.forEach(action: (Map.Entry<K, V>) -> Unit) {
+public inline fun <K, V> Map<out K, V>.forEach(action: (Map.Entry<K, V>) -> Unit) {
     for ((key, value) in this) {
         action(mapEntry(key, value))
     }
 }
 
 /** `map + (k to v)`: a new map with the entry added (an existing key gets the new value). */
-public inline operator fun <K, V> Map<K, V>.plus(pair: Pair<K, V>): Map<K, V> {
+public inline operator fun <K, V> Map<out K, V>.plus(pair: Pair<K, V>): Map<K, V> {
     val result = mutableMapOf<K, V>()
     for ((key, value) in this) {
         result[key] = value
@@ -79,7 +79,7 @@ public inline operator fun <K, V> Map<K, V>.plus(pair: Pair<K, V>): Map<K, V> {
 }
 
 /** `a + b`: a new map with the entries of both; the entries of [map] win on a shared key. */
-public inline operator fun <K, V> Map<K, V>.plus(map: Map<K, V>): Map<K, V> {
+public inline operator fun <K, V> Map<out K, V>.plus(map: Map<out K, V>): Map<K, V> {
     val result = mutableMapOf<K, V>()
     for ((key, value) in this) {
         result[key] = value
@@ -91,7 +91,7 @@ public inline operator fun <K, V> Map<K, V>.plus(map: Map<K, V>): Map<K, V> {
 }
 
 /** `map - key`: a new map without [key]. */
-public inline operator fun <K, V> Map<K, V>.minus(key: K): Map<K, V> {
+public inline operator fun <K, V> Map<out K, V>.minus(key: K): Map<K, V> {
     val result = mutableMapOf<K, V>()
     for ((k, value) in this) {
         if (k != key) {
@@ -103,7 +103,7 @@ public inline operator fun <K, V> Map<K, V>.minus(key: K): Map<K, V> {
 
 // Entry walks (P-305, GK-113): like `forEach`, the lambdas take the `Map.Entry`, one `for k, v := range m` loop per call, in the order of the Go map (D14).
 
-public inline fun <K, V, R> Map<K, V>.map(transform: (Map.Entry<K, V>) -> R): List<R> {
+public inline fun <K, V, R> Map<out K, V>.map(transform: (Map.Entry<K, V>) -> R): List<R> {
     val result = mutableListOf<R>()
     result.ensureCapacity(size)
     for ((key, value) in this) {
@@ -112,7 +112,7 @@ public inline fun <K, V, R> Map<K, V>.map(transform: (Map.Entry<K, V>) -> R): Li
     return result
 }
 
-public inline fun <K, V, R : Any> Map<K, V>.mapNotNull(transform: (Map.Entry<K, V>) -> R?): List<R> {
+public inline fun <K, V, R : Any> Map<out K, V>.mapNotNull(transform: (Map.Entry<K, V>) -> R?): List<R> {
     val result = mutableListOf<R>()
     for ((key, value) in this) {
         val mapped = transform(mapEntry(key, value))
@@ -123,18 +123,7 @@ public inline fun <K, V, R : Any> Map<K, V>.mapNotNull(transform: (Map.Entry<K, 
     return result
 }
 
-/** `transform` returns a `List` (Kotlin: `Iterable`), as for `List.flatMap`. */
-public inline fun <K, V, R> Map<K, V>.flatMap(transform: (Map.Entry<K, V>) -> List<R>): List<R> {
-    val result = mutableListOf<R>()
-    for ((key, value) in this) {
-        for (inner in transform(mapEntry(key, value))) {
-            result.add(inner)
-        }
-    }
-    return result
-}
-
-public inline fun <K, V> Map<K, V>.filterNot(predicate: (Map.Entry<K, V>) -> Boolean): Map<K, V> {
+public inline fun <K, V> Map<out K, V>.filterNot(predicate: (Map.Entry<K, V>) -> Boolean): Map<K, V> {
     val result = mutableMapOf<K, V>()
     for ((key, value) in this) {
         if (!predicate(mapEntry(key, value))) {
@@ -144,7 +133,7 @@ public inline fun <K, V> Map<K, V>.filterNot(predicate: (Map.Entry<K, V>) -> Boo
     return result
 }
 
-public inline fun <K, V> Map<K, V>.filterValues(predicate: (V) -> Boolean): Map<K, V> {
+public inline fun <K, V> Map<out K, V>.filterValues(predicate: (V) -> Boolean): Map<K, V> {
     val result = mutableMapOf<K, V>()
     for ((key, value) in this) {
         if (predicate(value)) {
@@ -154,7 +143,7 @@ public inline fun <K, V> Map<K, V>.filterValues(predicate: (V) -> Boolean): Map<
     return result
 }
 
-public inline fun <K, V> Map<K, V>.any(predicate: (Map.Entry<K, V>) -> Boolean): Boolean {
+public inline fun <K, V> Map<out K, V>.any(predicate: (Map.Entry<K, V>) -> Boolean): Boolean {
     for ((key, value) in this) {
         if (predicate(mapEntry(key, value))) {
             return true
@@ -163,7 +152,7 @@ public inline fun <K, V> Map<K, V>.any(predicate: (Map.Entry<K, V>) -> Boolean):
     return false
 }
 
-public inline fun <K, V> Map<K, V>.all(predicate: (Map.Entry<K, V>) -> Boolean): Boolean {
+public inline fun <K, V> Map<out K, V>.all(predicate: (Map.Entry<K, V>) -> Boolean): Boolean {
     for ((key, value) in this) {
         if (!predicate(mapEntry(key, value))) {
             return false
@@ -172,7 +161,7 @@ public inline fun <K, V> Map<K, V>.all(predicate: (Map.Entry<K, V>) -> Boolean):
     return true
 }
 
-public inline fun <K, V> Map<K, V>.none(predicate: (Map.Entry<K, V>) -> Boolean): Boolean {
+public inline fun <K, V> Map<out K, V>.none(predicate: (Map.Entry<K, V>) -> Boolean): Boolean {
     for ((key, value) in this) {
         if (predicate(mapEntry(key, value))) {
             return false
@@ -181,7 +170,7 @@ public inline fun <K, V> Map<K, V>.none(predicate: (Map.Entry<K, V>) -> Boolean)
     return true
 }
 
-public inline fun <K, V> Map<K, V>.count(predicate: (Map.Entry<K, V>) -> Boolean): Int {
+public inline fun <K, V> Map<out K, V>.count(predicate: (Map.Entry<K, V>) -> Boolean): Int {
     var n = 0
     for ((key, value) in this) {
         if (predicate(mapEntry(key, value))) {
@@ -192,4 +181,4 @@ public inline fun <K, V> Map<K, V>.count(predicate: (Map.Entry<K, V>) -> Boolean
 }
 
 /** `key in map` (P-335, MK-25): `containsKey`. */
-public inline operator fun <K, V> Map<K, V>.contains(key: K): Boolean = containsKey(key)
+public inline operator fun <@kotlin.internal.OnlyInputTypes K, V> Map<out K, V>.contains(key: K): Boolean = containsKey(key)

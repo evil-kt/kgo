@@ -28,7 +28,7 @@ import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 
 /** Everything a lowering may need besides the module itself. */
-class GoktContext(val irBuiltIns: IrBuiltIns, val diagnostics: GoktDiagnostics)
+class GoktContext(val irBuiltIns: IrBuiltIns, val diagnostics: GoktDiagnostics, val typedReferences: Boolean = false)
 
 /** One IR -> IR transformation of the gokotlin pipeline (spec 01-pipeline.md#lowering-order). */
 fun interface GoktLowering {
@@ -68,8 +68,10 @@ object Phases {
     )
 
     /** Runs the first [count] passes (all by default; fewer is a debugging aid: `irDump -Pphases=N`). */
-    fun run(module: IrModuleFragment, ctx: GoktContext, count: Int = lowerings.size) {
+    fun run(module: IrModuleFragment, ctx: GoktContext, count: Int = lowerings.size,
+            beforeStatements: (() -> Unit)? = null) {
         for (l in lowerings.take(count)) {
+            if (l is ExpressionToStatementLowering) beforeStatements?.invoke()
             l.lower(module, ctx)
             if (ctx.diagnostics.hasErrors) return
         }

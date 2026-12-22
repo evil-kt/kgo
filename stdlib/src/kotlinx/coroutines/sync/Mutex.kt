@@ -1,52 +1,67 @@
 @file:Suppress("NON_ABSTRACT_FUNCTION_WITH_NO_BODY", "NON_MEMBER_FUNCTION_NO_BODY", "MUST_BE_INITIALIZED_OR_BE_ABSTRACT", "MUST_BE_INITIALIZED")
-
 package kotlinx.coroutines.sync
 
+import kotlin.contracts.*
+
 import gokotlin.internal.GoIntrinsic
+import gokotlin.internal.GoRuntime
 
-// Mutex and withLock (ADR-0029 section 8, P-32). The Go `*sync.Mutex` is the lock: `lock()` is not cancellable (ADR-0029 Open decision 7, as decided),
-// it blocks the goroutine until the lock is free. Not reentrant, as in Kotlin. Semaphore is not declared.
+/** FIFO non-reentrant lock. Suspended waiters are removed on cancellation. */
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewSuspendMutex(\$0)")
+public fun Mutex(locked: Boolean = false): Mutex
 
-/**
- * A mutual exclusion lock: the Go `*sync.Mutex` (TypeMapper, as `WaitGroup` is a `*sync.WaitGroup`). Prefer [withLock], which unlocks on every way out
- * of the block; a [lock] without an [unlock] keeps the lock for good.
- */
-public class Mutex {
-    @GoIntrinsic("new(sync.Mutex)")
-    public constructor()
+@GoRuntime("PermitPool")
+public interface Mutex {
+    @Deprecated("Use withLock or lock instead")
+    @get:GoIntrinsic("`github.com/evil-kt/kgo/rt`.OnLock(\$0)")
+    public val onLock: kotlinx.coroutines.selects.SelectClause2<Any?,Mutex>
 
-    /** `Mutex(locked = true)`: a lock that is held from the start (P-135, Q267). The `owner` parameters of kotlinx are not declared: they only serve its reentrancy check. */
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewMutexLocked(\$0)")
-    public constructor(locked: Boolean)
-
-    /** Waits until the lock is free and takes it. Not cancellable: a coroutine waiting here is not woken by its cancellation (ADR-0029, deviation). */
-    @GoIntrinsic("\$0.Lock()", statement = true)
+    @GoIntrinsic("\$0.Acquire(ctx, nil)", statement = true)
     public suspend fun lock()
-
-    /** Releases the lock. Unlocking a lock that is not held is a fatal error (as the Go `sync.Mutex`), not an exception. */
-    @GoIntrinsic("\$0.Unlock()", statement = true)
+    @GoIntrinsic("\$0.Acquire(ctx, \$1)", statement = true)
+    public suspend fun lock(owner: Any?)
+    @GoIntrinsic("\$0.Release(nil)", statement = true)
     public fun unlock()
-
-    /** Takes the lock if it is free and returns true; returns false at once otherwise. */
-    @GoIntrinsic("\$0.TryLock()")
+    @GoIntrinsic("\$0.Release(\$1)", statement = true)
+    public fun unlock(owner: Any?)
+    @GoIntrinsic("\$0.Try(nil)")
     public fun tryLock(): Boolean
-
-    /** Whether the lock is held (by any coroutine), a snapshot: another coroutine may take or release it at once. */
-    @get:GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.MutexIsLocked(\$0)")
+    @GoIntrinsic("\$0.Try(\$1)")
+    public fun tryLock(owner: Any?): Boolean
+    @GoIntrinsic("\$0.Holds(\$1)")
+    public fun holdsLock(owner: Any): Boolean
+    @get:GoIntrinsic("\$0.Available() == 0")
     public val isLocked: Boolean
-        get() = throw NotImplementedError("intrinsic")
 }
 
-/**
- * Runs [action] while holding this lock and returns its result: `lock()`, the block, `unlock()`, also when the block throws or returns from the function
- * (a `return` or `break` out of the block leaves the lock released). Inline, so the output has no call to `withLock`: the lock and the unlock are
- * the lowering of `try` / `finally` around the block (as `use`).
- */
 public suspend inline fun <T> Mutex.withLock(action: () -> T): T {
+    contract { callsInPlace(action, InvocationKind.EXACTLY_ONCE) }
     lock()
-    try {
-        return action()
-    } finally {
-        unlock()
-    }
+    try { return action() } finally { unlock() }
+}
+public suspend inline fun <T> Mutex.withLock(owner: Any?, action: () -> T): T {
+    contract { callsInPlace(action, InvocationKind.EXACTLY_ONCE) }
+    lock(owner)
+    try { return action() } finally { unlock(owner) }
+}
+
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewSemaphore(\$0, \$1)")
+public fun Semaphore(permits: Int, acquiredPermits: Int = 0): Semaphore
+
+@GoRuntime("PermitPool")
+public interface Semaphore {
+    @GoIntrinsic("\$0.Acquire(ctx, nil)", statement = true)
+    public suspend fun acquire()
+    @GoIntrinsic("\$0.Release(nil)", statement = true)
+    public fun release()
+    @GoIntrinsic("\$0.Try(nil)")
+    public fun tryAcquire(): Boolean
+    @get:GoIntrinsic("\$0.Available()")
+    public val availablePermits: Int
+}
+
+public suspend inline fun <T> Semaphore.withPermit(action: () -> T): T {
+    contract { callsInPlace(action, InvocationKind.EXACTLY_ONCE) }
+    acquire()
+    try { return action() } finally { release() }
 }

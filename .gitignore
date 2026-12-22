@@ -1,37 +1,26 @@
-# Gradle / JVM
-.gradle/
+# Go, Kotlin compiler and local packaging
 build/
 *.class
-.kotlin/
-# IDE
-.idea/
-*.iml
-.vscode/
-# Go
-/tests/**/out/
+*.hprof
 *.test
+!tests/golden/**/*.test
+/go.work
+/go.work.sum
+**/__pycache__/
+*.py[cod]
+
+# Local IDEs and temporary artifacts
+.idea/
+.vscode/
+*.iml
+.DS_Store
 __debug_bin*
-# gokotlin generated
-build/gokt/
 /bind/bind
 /bind/gokt-bind
-
-/tests/cli/*/gen/
-/tests/e2e/*/gen/
-/tests/interop/*/gen/
-
-# IntelliJ plugin (S8-09)
-/intellij-plugin/build/
-/intellij-plugin/.intellijPlatform/
-/intellij-plugin/.gradle/
-/intellij-plugin/.kotlin/
-
-# the golden runner's `<case>.test` markers (P-45) are not Go test binaries
-!/tests/golden/**/*.test
-!/tests/runner/src/test/resources/fixtures/**/*.test
-/launcher/gen/
-/gokt/gokt
-/gokt/gokt.exe
-
-# JVM heap dumps (Gradle daemons run with -XX:+HeapDumpOnOutOfMemoryError)
-*.hprof
+/toolchain/planner/planner
+/examples/*/demo
+/examples/arena/arena
+/examples/uuid/uuid
+/examples/hello/hello
+/examples/duet/duet
+/examples/peer/peer

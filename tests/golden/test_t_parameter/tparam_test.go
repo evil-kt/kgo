@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line tparam_test.kt:6:1

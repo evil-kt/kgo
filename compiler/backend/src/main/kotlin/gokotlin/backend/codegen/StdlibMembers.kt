@@ -47,16 +47,23 @@ object StdlibMembers {
     fun overridesIterator(f: IrSimpleFunction): Boolean = f.overriddenSymbols.any { o -> isLibraryIteratorMember(o.owner) || overridesIterator(o.owner) }
 
     private fun isLibraryIteratorMember(f: IrSimpleFunction): Boolean =
-        (ownerIs(f.parent, "kotlin.collections.Iterator") && f.name.asString() in ITERATOR_NAMES) ||
-            (ownerIs(f.parent, "kotlin.collections.Iterable") && f.name.asString() == "iterator")
+        ((ownerIs(f.parent, "kotlin.collections.Iterator") || ownerIs(f.parent, "kotlin.text.unicode.CodePointIterator")) &&
+            f.name.asString() in ITERATOR_NAMES) ||
+            ((ownerIs(f.parent, "kotlin.collections.Iterable") || ownerIs(f.parent, "kotlin.sequences.Sequence") ||
+                ownerIs(f.parent, "kotlin.text.unicode.CodePointSequence")) && f.name.asString() == "iterator")
 
     /**
      * The Go method of a call of `kotlin.collections.Iterator.hasNext` / `next` on a receiver of the library type (S3-19): `it.hasNext()` is
      * `it.HasNext()`, on the Go interface `rt.Iterator`. Null for any other function.
      */
     fun libraryIteratorName(f: IrSimpleFunction): String? = when {
-        ownerIs(f.parent, "kotlin.collections.Iterator") -> ITERATOR_NAMES[f.name.asString()]
-        ownerIs(f.parent, "kotlin.collections.Iterable") && f.name.asString() == "iterator" -> "Iterator" // an Iterable value is the rt interface (Q124)
+        ownerIs(f.parent, "kotlin.collections.Iterator") || ownerIs(f.parent, "kotlin.text.unicode.CodePointIterator") ->
+            ITERATOR_NAMES[f.name.asString()]
+        f.name.asString() == "iterator" && (f.parent as? IrClass)?.kotlinFqName?.asString() in setOf(
+            "kotlin.collections.Iterable","kotlin.collections.Collection","kotlin.collections.MutableCollection","kotlin.collections.MutableIterable",
+            "kotlin.collections.List","kotlin.collections.Set","kotlin.collections.AbstractList",
+            "kotlin.collections.AbstractCollection","kotlin.collections.AbstractSet","kotlin.enums.EnumEntries"
+        ) -> "Iterator" // an Iterable value is the rt interface (Q124)
         else -> null
     }
 
@@ -79,7 +86,29 @@ object StdlibMembers {
     fun isAnyMember(f: IrSimpleFunction): Boolean = ownerIs(f.parent, "kotlin.Any")
 
     /** True when [f] is a library member that the codegen knows: an `Any` override, the `Comparable` one, or `message` / `cause` of `Throwable`. */
-    fun overridesKnown(f: IrSimpleFunction): Boolean = overridesAny(f) || overridesComparable(f) || overridesThrowable(f) || overridesIterator(f) || overridesCloseable(f) || overridesComparator(f)
+    fun overridesCoroutineMember(f: IrSimpleFunction): Boolean =
+        f.overriddenSymbols.any { o -> ownerIs(o.owner.parent,"kotlin.coroutines.Continuation") ||
+            ownerIs(o.owner.parent,"kotlin.coroutines.ContinuationInterceptor") ||
+            ownerIs(o.owner.parent,"kotlinx.coroutines.CoroutineScope") ||
+            ownerIs(o.owner.parent,CoroutineBaseMethods.BASE) ||
+            ownerIs(o.owner.parent,"kotlinx.coroutines.flow.SharingStarted") ||
+            ownerIs(o.owner.parent,"kotlinx.coroutines.CoroutineExceptionHandler") ||
+            ownerIs(o.owner.parent,"kotlinx.coroutines.CopyableThrowable") ||
+            ownerIs(o.owner.parent,"kotlinx.coroutines.Incomplete") ||
+            ownerIs(o.owner.parent,"kotlinx.coroutines.Delay") ||
+            (o.owner.parent as? IrClass)?.kotlinFqName?.asString() in ChannelMethods.types ||
+            ownerIs(o.owner.parent,"kotlinx.coroutines.DisposableHandle") ||
+            (o.owner.parent as? IrClass)?.kotlinFqName?.asString() in gokotlin.backend.TypeMapper.THREAD_CONTEXT_ELEMENTS ||
+            ownerIs(o.owner.parent,"kotlin.coroutines.CoroutineContext.Element") || overridesCoroutineMember(o.owner) }
+
+    private fun overridesDelegateMember(f:IrSimpleFunction):Boolean = f.overriddenSymbols.any { symbol ->
+        val parent=symbol.owner.parent as? IrClass
+        val name=parent?.kotlinFqName?.asString()
+        name?.startsWith("kotlin.properties.")==true || name=="kotlin.coroutines.debug.StackTraceRecoverable" || name in gokotlin.backend.TypeMapper.DISPATCHER_BASES || name=="kotlinx.coroutines.Runnable" || name=="kotlin.Number" || name=="kotlin.random.Random" || name=="kotlin.time.Clock" || name=="kotlin.CharSequence" || name=="kotlin.text.Appendable" ||
+            name in gokotlin.backend.TypeMapper.FLOW_BASES || name in gokotlin.backend.TypeMapper.RANGE_INTERFACES || name in gokotlin.backend.TypeMapper.TIME_SOURCES || overridesDelegateMember(symbol.owner)
+    }
+
+    fun overridesKnown(f: IrSimpleFunction): Boolean = CollectionBases.known(f) || overridesDelegateMember(f) || overridesCoroutineMember(f) || overridesAny(f) || overridesComparable(f) || overridesThrowable(f) || overridesIterator(f) || overridesCloseable(f) || overridesComparator(f)
 
     private fun ownerIs(parent: Any?, fqName: String): Boolean = (parent as? IrClass)?.kotlinFqName?.asString() == fqName
 }

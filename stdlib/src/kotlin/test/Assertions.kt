@@ -22,44 +22,45 @@ public inline fun fail(message: String?, cause: Throwable?): Nothing = throw Ass
 
 /** Asserts that [expected] equals [actual] (`==`). */
 public inline fun <T> assertEquals(expected: T, actual: T) {
-    if (expected != actual) {
+    if (!kotlin.collections.sameElement(expected, actual)) {
         throw AssertionError("expected:<" + expected + "> but was:<" + actual + ">")
     }
 }
 
 /** Asserts that [expected] equals [actual] (`==`). */
 public inline fun <T> assertEquals(expected: T, actual: T, message: String?) {
-    if (expected != actual) {
+    if (!kotlin.collections.sameElement(expected, actual)) {
         throw AssertionError(messagePrefix(message) + "expected:<" + expected + "> but was:<" + actual + ">")
     }
 }
 
-/** Asserts that [actual] is within [absoluteTolerance] of [expected]. */
-public inline fun assertEquals(expected: Double, actual: Double, absoluteTolerance: Double) {
-    val diff = if (expected > actual) expected - actual else actual - expected
-    if (!(diff <= absoluteTolerance) && expected != actual) {
-        throw AssertionError("expected:<" + expected + "> (absolute tolerance <" + absoluteTolerance + ">) but was:<" + actual + ">")
+/** Compare equal values (including two NaNs) before testing distance. */
+public inline fun assertEquals(expected: Double, actual: Double, absoluteTolerance: Double, message: String? = null) {
+    require(absoluteTolerance >= 0.0) { "Absolute tolerance must be non-negative" }
+    if (expected != actual && !(expected.isNaN() && actual.isNaN()) &&
+        !(kotlin.math.abs(expected - actual) <= absoluteTolerance)) {
+        throw AssertionError(messagePrefix(message) + "expected:<" + expected + "> (absolute tolerance <" + absoluteTolerance + ">) but was:<" + actual + ">")
     }
 }
 
-/** Asserts that [actual] is within [absoluteTolerance] of [expected]. */
-public inline fun assertEquals(expected: Double, actual: Double, absoluteTolerance: Double, message: String?) {
-    val diff = if (expected > actual) expected - actual else actual - expected
-    if (!(diff <= absoluteTolerance) && expected != actual) {
+public inline fun assertEquals(expected: Float, actual: Float, absoluteTolerance: Float, message: String? = null) {
+    require(absoluteTolerance >= 0.0f) { "Absolute tolerance must be non-negative" }
+    if (expected != actual && !(expected.isNaN() && actual.isNaN()) &&
+        !(kotlin.math.abs(expected - actual) <= absoluteTolerance)) {
         throw AssertionError(messagePrefix(message) + "expected:<" + expected + "> (absolute tolerance <" + absoluteTolerance + ">) but was:<" + actual + ">")
     }
 }
 
 /** Asserts that [illegal] differs from [actual]. */
 public inline fun <T> assertNotEquals(illegal: T, actual: T) {
-    if (illegal == actual) {
+    if (kotlin.collections.sameElement(illegal, actual)) {
         throw AssertionError("illegal value:<" + actual + ">")
     }
 }
 
 /** Asserts that [illegal] differs from [actual]. */
 public inline fun <T> assertNotEquals(illegal: T, actual: T, message: String?) {
-    if (illegal == actual) {
+    if (kotlin.collections.sameElement(illegal, actual)) {
         throw AssertionError(messagePrefix(message) + "illegal value:<" + actual + ">")
     }
 }
@@ -129,7 +130,7 @@ public inline fun <T : Any> assertNotNull(actual: T?, message: String?): T {
 }
 
 /** Asserts that [block] throws an exception and returns it. */
-public inline fun assertFails(block: () -> Unit): Throwable {
+public inline fun assertFails(block: () -> Any?): Throwable {
     var thrown: Throwable? = null
     try {
         block()
@@ -143,7 +144,7 @@ public inline fun assertFails(block: () -> Unit): Throwable {
 }
 
 /** Asserts that [block] throws an exception and returns it; [message] is the prefix of the failure. */
-public inline fun assertFails(message: String?, block: () -> Unit): Throwable {
+public inline fun assertFails(message: String?, block: () -> Any?): Throwable {
     var thrown: Throwable? = null
     try {
         block()
@@ -160,7 +161,7 @@ public inline fun assertFails(message: String?, block: () -> Unit): Throwable {
  * Asserts that [block] throws an exception of type [T] (or a subtype) and returns it. An exception of another type is reported as the failure,
  * with the exception as its cause. There is no `KClass` argument form: the type argument is the only form.
  */
-public inline fun <reified T : Throwable> assertFailsWith(block: () -> Unit): T {
+public inline fun <reified T : Throwable> assertFailsWith(block: () -> Any?): T {
     var thrown: Throwable? = null
     try {
         block()
@@ -177,7 +178,7 @@ public inline fun <reified T : Throwable> assertFailsWith(block: () -> Unit): T 
 }
 
 /** Asserts that [block] throws an exception of type [T] (or a subtype) and returns it; [message] is the prefix of the failure. */
-public inline fun <reified T : Throwable> assertFailsWith(message: String?, block: () -> Unit): T {
+public inline fun <reified T : Throwable> assertFailsWith(message: String?, block: () -> Any?): T {
     var thrown: Throwable? = null
     try {
         block()
@@ -191,6 +192,31 @@ public inline fun <reified T : Throwable> assertFailsWith(message: String?, bloc
         throw AssertionError(messagePrefix(message) + "Expected an exception of the given type to be thrown, but was " + thrown, thrown)
     }
     return thrown
+}
+
+/** Compares in lockstep so the first mismatch ends even an unbounded traversal. */
+public inline fun <T> assertContentEquals(
+    expected: Sequence<T>?, actual: Sequence<T>?, message: String? = null
+) {
+    if (expected !== actual) {
+        if (expected == null || actual == null) {
+            throw AssertionError(messagePrefix(message) + "Expected both sequences to be non-null")
+        }
+        val left = expected.iterator()
+        val right = actual.iterator()
+        var index = 0
+        while (left.hasNext() && right.hasNext()) {
+            val a = left.next()
+            val b = right.next()
+            if (a != b) {
+                throw AssertionError(messagePrefix(message) + "Sequence mismatch at index $index, expected <$a>, actual <$b>")
+            }
+            index++
+        }
+        if (left.hasNext() || right.hasNext()) {
+            throw AssertionError(messagePrefix(message) + "Sequence lengths differ at index $index")
+        }
+    }
 }
 
 /** Asserts that the elements of [actual] equal those of [expected], in order. */

@@ -1,0 +1,54 @@
+{
+  "builds": {
+    "go1.27.5-k2.5.0": {
+      "off": {"payloadBytes": 0, "declarations": 0, "adapters": 0, "plainBinaryBytes": 2471042},
+      "metadata": {"payloadBytes": 17287, "declarations": 53, "adapters": 0, "plainBinaryBytes": 2506770},
+      "callable": {"payloadBytes": 17068, "declarations": 53, "adapters": 27, "plainBinaryBytes": 3239170}
+    },
+    "go1.26.5-k2.4.21": {"callable": {"payloadBytes": 17068, "declarations": 53, "adapters": 27, "plainBinaryBytes": 3186290}}
+  },
+  "records": [
+    {
+      "file": "More",
+      "prototype": {
+        "bytes": 8452,
+        "zlib9": 1077,
+        "sha256": "0e286cfcb31c02d17d7a83d9cc9d9df1091bfbd90706336930ae9040d226b45d"
+      },
+      "publicWithoutSlots": {
+        "bytes": 7371,
+        "zlib9": 912,
+        "sha256": "a146b4eed4ed5cf7a535de21b9cc96d57b215d3055ff385ac84ea941bdcbd6a7"
+      },
+      "v1": {
+        "bytes": 6486,
+        "zlib9": 944,
+        "sha256": "834e05983222abc94aa704a76018afc2066a98853f41e9152d7533c9235517de"
+      },
+      "all": 27,
+      "public": 24,
+      "types": 15
+    },
+    {
+      "file": "People",
+      "prototype": {
+        "bytes": 8616,
+        "zlib9": 1154,
+        "sha256": "fcac7e5740a12e6bdd505eda41ceadfe80321326328271bfea6c3916ce5e5abb"
+      },
+      "publicWithoutSlots": {
+        "bytes": 7627,
+        "zlib9": 979,
+        "sha256": "55d94c166268ce497fa53fa858c1dca977533e11f53364a176a9f47037bc335b"
+      },
+      "v1": {
+        "bytes": 6273,
+        "zlib9": 964,
+        "sha256": "cc47a792cb9fe203b33ffe438b1b110c499748fbea93f918f58ebe28af2c6939"
+      },
+      "all": 26,
+      "public": 23,
+      "types": 14
+    }
+  ]
+}

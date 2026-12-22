@@ -31,3 +31,51 @@ func (r *Result[T]) String() string {
 	}
 	return "Success(" + ToString(r.value) + ")"
 }
+
+// Erase the type argument for Result<*> equality. A failure is distinct
+// from a successful value that happens to be the same Throwable.
+type resultPayload interface{ resultPayload() (any, bool) }
+
+func (r *Result[T]) resultPayload() (any, bool) {
+	if r.err != nil {
+		return r.err, true
+	}
+	return Widen[any](r.value), false
+}
+func (r *Result[T]) Equals(other any) bool {
+	that, ok := other.(resultPayload)
+	if !ok || isNilValue(other) {
+		return false
+	}
+	a, failure := r.resultPayload()
+	b, failed := that.resultPayload()
+	return failure == failed && ObjectEquals(a, b)
+}
+func (r *Result[T]) HashCode() int {
+	value, _ := r.resultPayload()
+	return ObjectHash(value)
+}
+
+// Result is covariant, including when a recover lambda widens the type
+// parameter of an existing success. Keep the failure object unchanged.
+func WidenResult[T, S any](result *Result[S]) *Result[T] {
+	if result == nil {
+		return nil
+	}
+	if result.err != nil {
+		return ResultFailure[T](result.err)
+	}
+	return ResultSuccess(Widen[T](result.value))
+}
+
+func (*Result[T]) projectElements(source any) (any, bool) {
+	payload, ok := source.(resultPayload)
+	if !ok || isNilValue(payload) {
+		return nil, false
+	}
+	value, failed := payload.resultPayload()
+	if failed {
+		return ResultFailure[T](value.(Throwable)), true
+	}
+	return ResultSuccess(Widen[T](value)), true
+}

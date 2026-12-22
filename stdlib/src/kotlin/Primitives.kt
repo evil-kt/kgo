@@ -9,32 +9,72 @@ import gokotlin.internal.GoIntrinsic
 // Generated once from a table; edit by hand from here on.
 
 public class Boolean private constructor() : Comparable<Boolean> {
+    public companion object {}
     public operator fun not(): Boolean
     public infix fun and(other: Boolean): Boolean
     public infix fun or(other: Boolean): Boolean
     public infix fun xor(other: Boolean): Boolean
-    public override fun compareTo(other: Boolean): Int
+    public override operator fun compareTo(other: Boolean): Int
 }
 
 public class Char private constructor() : Comparable<Char> {
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[rune, int](\$0, \$1)")
     public operator fun rangeTo(other: Char): kotlin.ranges.CharRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[rune, int](\$0, \$1)")
     public operator fun rangeUntil(other: Char): kotlin.ranges.CharRange
     public val code: Int
+    @Deprecated("Use the UTF-16 code unit explicitly", ReplaceWith("this.code.toByte()"))
+    public inline fun toByte(): Byte = code.toByte()
+    public inline fun toChar(): Char = this
+    @Deprecated("Use the UTF-16 code unit explicitly", ReplaceWith("this.code.toShort()"))
+    public inline fun toShort(): Short = code.toShort()
+    @Deprecated("Use the UTF-16 code unit explicitly", ReplaceWith("this.code"))
+    public inline fun toInt(): Int = code
+    @Deprecated("Use the UTF-16 code unit explicitly", ReplaceWith("this.code.toLong()"))
+    public inline fun toLong(): Long = code.toLong()
+    @Deprecated("Use the UTF-16 code unit explicitly", ReplaceWith("this.code.toFloat()"))
+    public inline fun toFloat(): Float = code.toFloat()
+    @Deprecated("Use the UTF-16 code unit explicitly", ReplaceWith("this.code.toDouble()"))
+    public inline fun toDouble(): Double = code.toDouble()
     public operator fun plus(other: Int): Char
     public operator fun minus(other: Char): Int
     public operator fun minus(other: Int): Char
     public operator fun inc(): Char
     public operator fun dec(): Char
-    public override fun compareTo(other: Char): Int
+    public override operator fun compareTo(other: Char): Int
 
     public companion object {
         public const val MIN_VALUE: Char = '\u0000'
         public const val MAX_VALUE: Char = '\uFFFF'
+        public const val SIZE_BITS: Int = 16
+        public const val SIZE_BYTES: Int = 2
+        public const val MIN_HIGH_SURROGATE: Char = '\uD800'
+        public const val MAX_HIGH_SURROGATE: Char = '\uDBFF'
+        public const val MIN_LOW_SURROGATE: Char = '\uDC00'
+        public const val MAX_LOW_SURROGATE: Char = '\uDFFF'
+        public const val MIN_SURROGATE: Char = '\uD800'
+        public const val MAX_SURROGATE: Char = '\uDFFF'
     }
 }
 
 public class Byte private constructor() : Number(), Comparable<Byte> {
-    public override fun compareTo(other: Byte): Int
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int,int](int(\$0),int(\$1))")
+    public operator fun rangeTo(other: Byte): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int,int](int(\$0),int(\$1))")
+    public operator fun rangeUntil(other: Byte): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int,int](int(\$0),int(\$1))")
+    public operator fun rangeTo(other: Short): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int,int](int(\$0),int(\$1))")
+    public operator fun rangeUntil(other: Short): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int,int](int(\$0),int(\$1))")
+    public operator fun rangeTo(other: Int): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int,int](int(\$0),int(\$1))")
+    public operator fun rangeUntil(other: Int): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeTo(other: Long): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeUntil(other: Long): kotlin.ranges.LongRange
+    public override operator fun compareTo(other: Byte): Int
     public operator fun compareTo(other: Short): Int
     public operator fun compareTo(other: Int): Int
     public operator fun compareTo(other: Long): Int
@@ -94,8 +134,24 @@ public class Byte private constructor() : Number(), Comparable<Byte> {
 }
 
 public class Short private constructor() : Number(), Comparable<Short> {
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int,int](int(\$0),int(\$1))")
+    public operator fun rangeTo(other: Byte): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int,int](int(\$0),int(\$1))")
+    public operator fun rangeUntil(other: Byte): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int,int](int(\$0),int(\$1))")
+    public operator fun rangeTo(other: Short): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int,int](int(\$0),int(\$1))")
+    public operator fun rangeUntil(other: Short): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int,int](int(\$0),int(\$1))")
+    public operator fun rangeTo(other: Int): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int,int](int(\$0),int(\$1))")
+    public operator fun rangeUntil(other: Int): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeTo(other: Long): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeUntil(other: Long): kotlin.ranges.LongRange
     public operator fun compareTo(other: Byte): Int
-    public override fun compareTo(other: Short): Int
+    public override operator fun compareTo(other: Short): Int
     public operator fun compareTo(other: Int): Int
     public operator fun compareTo(other: Long): Int
     public operator fun compareTo(other: Float): Int
@@ -154,11 +210,25 @@ public class Short private constructor() : Number(), Comparable<Short> {
 }
 
 public class Int private constructor() : Number(), Comparable<Int> {
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int,int](int(\$0),int(\$1))")
+    public operator fun rangeTo(other: Byte): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int,int](int(\$0),int(\$1))")
+    public operator fun rangeUntil(other: Byte): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int,int](int(\$0),int(\$1))")
+    public operator fun rangeTo(other: Short): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int,int](int(\$0),int(\$1))")
+    public operator fun rangeUntil(other: Short): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeTo(other: Long): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeUntil(other: Long): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int, int](\$0, \$1)")
     public operator fun rangeTo(other: Int): kotlin.ranges.IntRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int, int](\$0, \$1)")
     public operator fun rangeUntil(other: Int): kotlin.ranges.IntRange
     public operator fun compareTo(other: Byte): Int
     public operator fun compareTo(other: Short): Int
-    public override fun compareTo(other: Int): Int
+    public override operator fun compareTo(other: Int): Int
     public operator fun compareTo(other: Long): Int
     public operator fun compareTo(other: Float): Int
     public operator fun compareTo(other: Double): Int
@@ -213,25 +283,38 @@ public class Int private constructor() : Number(), Comparable<Int> {
     public fun toUShort(): UShort
     public fun toUInt(): UInt
     public fun toULong(): ULong
-    public fun toChar(): Char
+    @Suppress("OVERRIDE_DEPRECATION")
+    public override fun toChar(): Char
 
-    // D1: Int is a 64-bit Go int. These cannot be written as Int literals (> 2^31-1 is a Long literal), so they are Long constants
-    // converted with toInt(), which the bridge's 64-bit constant evaluator keeps lossless (S0-09a).
     public companion object {
-        public const val MIN_VALUE: Int = (-9223372036854775807L - 1L).toInt()
-        public const val MAX_VALUE: Int = 9223372036854775807L.toInt()
-        public const val SIZE_BYTES: Int = 8
-        public const val SIZE_BITS: Int = 64
+        public const val MIN_VALUE: Int = gokotlin.internal.INT_MIN
+        public const val MAX_VALUE: Int = gokotlin.internal.INT_MAX
+        public const val SIZE_BYTES: Int = gokotlin.internal.INT_BYTES
+        public const val SIZE_BITS: Int = gokotlin.internal.INT_BITS
     }
 }
 
 public class Long private constructor() : Number(), Comparable<Long> {
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeTo(other: Byte): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeUntil(other: Byte): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeTo(other: Short): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeUntil(other: Short): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeTo(other: Int): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int64,int64](int64(\$0),int64(\$1))")
+    public operator fun rangeUntil(other: Int): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewRange[int64, int64](\$0, \$1)")
     public operator fun rangeTo(other: Long): kotlin.ranges.LongRange
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.Until[int64, int64](\$0, \$1)")
     public operator fun rangeUntil(other: Long): kotlin.ranges.LongRange
     public operator fun compareTo(other: Byte): Int
     public operator fun compareTo(other: Short): Int
     public operator fun compareTo(other: Int): Int
-    public override fun compareTo(other: Long): Int
+    public override operator fun compareTo(other: Long): Int
     public operator fun compareTo(other: Float): Int
     public operator fun compareTo(other: Double): Int
     public operator fun plus(other: Byte): Long
@@ -299,7 +382,7 @@ public class Float private constructor() : Number(), Comparable<Float> {
     public operator fun compareTo(other: Short): Int
     public operator fun compareTo(other: Int): Int
     public operator fun compareTo(other: Long): Int
-    public override fun compareTo(other: Float): Int
+    public override operator fun compareTo(other: Float): Int
     public operator fun compareTo(other: Double): Int
     public operator fun plus(other: Byte): Float
     public operator fun plus(other: Short): Float
@@ -359,6 +442,16 @@ public class Float private constructor() : Number(), Comparable<Float> {
     public companion object {
         public const val MAX_VALUE: Float = 3.4028235E38F
         public const val MIN_VALUE: Float = 1.4E-45F
+        public const val SIZE_BYTES: Int = 4
+        public const val SIZE_BITS: Int = 32
+        @get:GoIntrinsic("math.Float32frombits(2143289344)")
+        public val NaN: Float
+        @get:GoIntrinsic("float32(math.Inf(1))")
+        public val POSITIVE_INFINITY: Float
+        @get:GoIntrinsic("float32(math.Inf(-1))")
+        public val NEGATIVE_INFINITY: Float
+        @GoIntrinsic("`github.com/evil-kt/kgo/rt`.FloatFromBits(\$0)")
+        public fun fromBits(bits: Int): Float
     }
 }
 
@@ -368,7 +461,7 @@ public class Double private constructor() : Number(), Comparable<Double> {
     public operator fun compareTo(other: Int): Int
     public operator fun compareTo(other: Long): Int
     public operator fun compareTo(other: Float): Int
-    public override fun compareTo(other: Double): Int
+    public override operator fun compareTo(other: Double): Int
     public operator fun plus(other: Byte): Double
     public operator fun plus(other: Short): Double
     public operator fun plus(other: Int): Double
@@ -427,5 +520,15 @@ public class Double private constructor() : Number(), Comparable<Double> {
     public companion object {
         public const val MAX_VALUE: Double = 1.7976931348623157E308
         public const val MIN_VALUE: Double = 4.9E-324
+        public const val SIZE_BYTES: Int = 8
+        public const val SIZE_BITS: Int = 64
+        @get:GoIntrinsic("math.Float64frombits(9221120237041090560)")
+        public val NaN: Double
+        @get:GoIntrinsic("math.Inf(1)")
+        public val POSITIVE_INFINITY: Double
+        @get:GoIntrinsic("math.Inf(-1)")
+        public val NEGATIVE_INFINITY: Double
+        @GoIntrinsic("`github.com/evil-kt/kgo/rt`.DoubleFromBits(\$0)")
+        public fun fromBits(bits: Long): Double
     }
 }

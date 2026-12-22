@@ -1,3 +1,3 @@
-module github.com/CaspianVahagn/gokotlin/rt
+module github.com/evil-kt/kgo/rt
 
 go 1.26

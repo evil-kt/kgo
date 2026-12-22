@@ -134,3 +134,78 @@ func TestFlowCancelledCollectorEndsAFlowThatNeverSuspends(t *testing.T) {
 	}
 	settle(t, before)
 }
+
+// A successful early exit, a cancellation during cleanup and a replacement
+// failure all unwind through the same operator. Only its own stop is consumed.
+func TestFlowShortCircuitCleanup(t *testing.T) {
+	for _, op := range []struct {
+		name string
+		run  func(context.Context, Flow[int])
+	}{
+		{"first", func(ctx context.Context, f Flow[int]) { FlowFirst(ctx, f) }},
+		{"firstFrame", func(ctx context.Context, f Flow[int]) {
+			MachineUnit(ctx, func(parent *Frame) {
+				FlowFirst(parent, f)
+				parent.Then(1, parent.End)
+			})
+		}},
+		{"transformWhile", func(ctx context.Context, f Flow[int]) {
+			transformed := FlowTransformWhile(f, func(context.Context, func(context.Context, int), int) bool { return false })
+			toSlice(ctx, transformed)
+		}},
+	} {
+		t.Run(op.name, func(t *testing.T) {
+			cancelled := NewCancellationException(Ptr("during cleanup"), nil)
+			replaced := NewIllegalStateException(Ptr("cleanup failed"), nil)
+			for _, replace := range []bool{false, true} {
+				ctx, cancel := context.WithCancelCause(context.Background())
+				cleanup := func() {
+					cancel(cancelled)
+					if replace {
+						panic(replaced)
+					}
+				}
+				source := Flow[int](func(ctx context.Context, emit func(context.Context, int)) {
+					if frame, ok := ctx.(*Frame); ok {
+						// The flow body must unwind before the operator.
+						MachineUnit(frame, func(f *Frame) {
+							f.OnExit(func(*Frame) { cleanup() })
+							emit(f, 8)
+							f.Then(1, f.End)
+						})
+						return
+					}
+					defer cleanup()
+					emit(ctx, 8)
+				})
+				got := thrown(func() { op.run(ctx, source) })
+				cancel(nil)
+				var want Throwable = cancelled
+				if replace {
+					want = replaced
+				}
+				if got != want {
+					t.Errorf("replace=%t: got %v, want %v", replace, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestFlowFirstUpstreamCatchesStop(t *testing.T) {
+	flow := Flow[int](func(ctx context.Context, emit func(context.Context, int)) {
+		defer func() { recover() }()
+		emit(ctx, 43)
+	})
+	ctx := context.Background()
+	if n := FlowFirst(ctx, flow); n != 43 {
+		t.Fatal(n)
+	}
+	n := Machine[int](ctx, func(f *Frame) {
+		v := FlowFirst(f, flow)
+		f.Then(1, func() { ReturnValue(f, FrameResult(f, v)) })
+	})
+	if n != 43 {
+		t.Fatal(n)
+	}
+}

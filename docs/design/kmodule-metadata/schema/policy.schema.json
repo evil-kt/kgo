@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kotlin/Go build-time reflection policy v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "kotlin-go.kmd.policy"},
+    "major": {"const": 1},
+    "minor": {"const": 0},
+    "packages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "module": {"$ref": "#/$defs/package"},
+          "package": {"type": "array", "items": {"$ref": "#/$defs/name"}, "maxItems": 64}
+        },
+        "required": ["module", "package"]
+      },
+      "maxItems": 65535,
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "allow": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "symbol": {"type": "string", "maxLength": 67, "minLength": 1, "pattern": "^d1:[0-9a-f]{64}$"},
+          "access": {"enum": ["call", "get", "set"]},
+          "fragment": {"type": "string", "maxLength": 64, "minLength": 1, "pattern": "^[0-9a-f]{64}$"}
+        },
+        "required": ["symbol", "access", "fragment"]
+      },
+      "maxItems": 65535,
+      "uniqueItems": true
+    }
+  },
+  "required": ["format", "major", "minor", "packages", "allow"],
+  "$defs": {
+    "name": {"type": "string", "maxLength": 512, "minLength": 1, "pattern": "^[^\\u0000-\\u001F\\u007F/\\\\]+$"},
+    "package": {
+      "type": "string",
+      "maxLength": 2048,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9_.~+\\-]+(/[A-Za-z0-9_.~+\\-]+)*$"
+    }
+  }
+}

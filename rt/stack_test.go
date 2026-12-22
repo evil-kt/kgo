@@ -19,7 +19,7 @@ func TestKotlinFunction(t *testing.T) {
 		{"method", "main.(*Res).Close", "main.(*Res).Close", true},
 		{"constructor is a Kotlin frame", "main.NewBoom", "main.NewBoom", true},
 		{"runtime", "runtime.main", "", false},
-		{"rt", "github.com/CaspianVahagn/gokotlin/rt.NewIllegalStateException", "", false},
+		{"rt", "github.com/evil-kt/kgo/rt.NewIllegalStateException", "", false},
 		{"go library", "testing.tRunner", "", false},
 		{"empty", "", "", false},
 	}
@@ -46,7 +46,7 @@ func TestKotlinFrame(t *testing.T) {
 		{"library package", "example.com/app/gen/core.parseUser", "Core.kt", "core.parseUser", true},
 		{"library closure", "example.com/app/gen/core.parseUser.func1", "/src/Core.kt", "core.parseUser", true},
 		{"library method", "example.com/app/gen/core.(*Account).withdraw", "Core.kt", "core.(*Account).withdraw", true},
-		{"rt", "github.com/CaspianVahagn/gokotlin/rt.Try[...]", "gocall.go", "", false},
+		{"rt", "github.com/evil-kt/kgo/rt.Try[...]", "gocall.go", "", false},
 		{"go library", "strconv.Atoi", "atoi.go", "", false},
 		{"empty", "", "Core.kt", "", false},
 	}

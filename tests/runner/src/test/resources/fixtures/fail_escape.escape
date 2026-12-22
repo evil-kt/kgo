@@ -1,2 +1,0 @@
-# P-331: the parameter does not escape, so this expectation is wrong on purpose
-!xs does not escape

@@ -10,17 +10,17 @@ type Lateinit[T any] struct {
 
 // Get is the read of the variable [name]: the value, or `UninitializedPropertyAccessException` while it is unset.
 func (l *Lateinit[T]) Get(name string) T {
-	if !l.set {
+	if !VolatileLoad(&l.set) {
 		LateinitFailed(name)
 	}
-	return l.v
+	return VolatileLoad(&l.v)
 }
 
 // Set is the write of the variable; from then on it is initialised.
 func (l *Lateinit[T]) Set(v T) {
-	l.v = v
-	l.set = true
+	VolatileStore(&l.v, v)
+	VolatileStore(&l.set, true)
 }
 
 // IsSet is `::x.isInitialized`.
-func (l *Lateinit[T]) IsSet() bool { return l.set }
+func (l *Lateinit[T]) IsSet() bool { return VolatileLoad(&l.set) }

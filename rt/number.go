@@ -1,16 +1,26 @@
 package rt
 
-import "fmt"
-
 // Kotlin's `Number` (P-352) is an `any` that holds the value of one of its subclasses: an int8 (Byte), int16 (Short), int (Int), int64 (Long),
 // float32 (Float) or float64 (Double). A rune (Char), an unsigned integer and a value class are no Number, as in Kotlin.
+
+// KotlinNumber supplies the six abstract conversion methods for a Kotlin
+// class extending Number. Its marker excludes unrelated Go method sets.
+type KotlinNumber interface {
+	KotlinNumber()
+	ToByte() int8
+	ToShort() int16
+	ToInt() int
+	ToLong() int64
+	ToFloat() float32
+	ToDouble() float64
+}
 
 const numberType = "kotlin.Number"
 
 // IsNumber is Kotlin's `x is Number`: whether x holds a Byte, Short, Int, Long, Float or Double. The nil interface (null) is no Number.
 func IsNumber(x any) bool {
 	switch x.(type) {
-	case int8, int16, int, int64, float32, float64:
+	case int8, int16, int, int64, float32, float64, KotlinNumber:
 		return true
 	}
 	return false
@@ -45,16 +55,14 @@ func AsNumberOrNilCast(x any) any {
 
 // notNumber panics as a failed `x as Number` (As): a NullPointerException for null, a ClassCastException for a value of any other type.
 func notNumber(x any) {
-	if x == nil {
-		m := "null cannot be cast to non-null type " + numberType
-		panic(NewNullPointerException(&m, nil))
-	}
-	panic(CCE(fmt.Sprintf("%T", x), numberType))
+	castFail(x, numberType)
 }
 
 // NumberToByte is Kotlin's `Number.toByte()`: the low 8 bits of an integer; a Float or Double goes through NumberToInt, as `Double.toByte()` does.
 func NumberToByte(x any) int8 {
 	switch v := x.(type) {
+	case KotlinNumber:
+		return v.ToByte()
 	case float32, float64:
 		return int8(NumberToInt(v))
 	}
@@ -64,6 +72,8 @@ func NumberToByte(x any) int8 {
 // NumberToShort is Kotlin's `Number.toShort()`: the low 16 bits of an integer; a Float or Double goes through NumberToInt, as `Double.toShort()` does.
 func NumberToShort(x any) int16 {
 	switch v := x.(type) {
+	case KotlinNumber:
+		return v.ToShort()
 	case float32, float64:
 		return int16(NumberToInt(v))
 	}
@@ -77,6 +87,8 @@ func NumberToInt(x any) int { return int(NumberToLong(x)) }
 // NumberToLong is Kotlin's `Number.toLong()`: an integer widened, a Float or Double truncated toward zero with the saturation and NaN rule of DoubleToLong.
 func NumberToLong(x any) int64 {
 	switch v := x.(type) {
+	case KotlinNumber:
+		return v.ToLong()
 	case int8:
 		return int64(v)
 	case int16:
@@ -97,6 +109,8 @@ func NumberToLong(x any) int64 {
 // NumberToFloat is Kotlin's `Number.toFloat()`: the nearest float32.
 func NumberToFloat(x any) float32 {
 	switch v := x.(type) {
+	case KotlinNumber:
+		return v.ToFloat()
 	case float32:
 		return v
 	case float64:
@@ -108,6 +122,8 @@ func NumberToFloat(x any) float32 {
 // NumberToDouble is Kotlin's `Number.toDouble()`: the nearest float64 (exact for a Float and for an integer up to 2^53).
 func NumberToDouble(x any) float64 {
 	switch v := x.(type) {
+	case KotlinNumber:
+		return v.ToDouble()
 	case float32:
 		return float64(v)
 	case float64:

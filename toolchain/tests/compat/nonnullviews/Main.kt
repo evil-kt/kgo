@@ -1,0 +1,33 @@
+private class Token(val number: Int)
+private fun <T : Any> checkList(xs: List<T?>): List<T> = xs.requireNoNulls()
+private fun <T : Any> checkAll(xs: Iterable<T?>): Iterable<T> = xs.requireNoNulls()
+fun main() {
+    val xs = mutableListOf<Int?>(1, 2)
+    val direct = xs.requireNoNulls()
+    val throughType = checkList(xs)
+    val input: Iterable<Int?> = xs
+    val iterable = input.requireNoNulls()
+    val all = checkAll(input)
+    println(xs === direct)
+    println(xs === throughType)
+    println(input === iterable)
+    println(input === all)
+    xs[0] = 8
+    xs.add(10)
+    println(direct)
+    println(throughType)
+    println(iterable.toList())
+    println(all.toList())
+    val words = mutableListOf<String?>("x", "y")
+    val certain = words.requireNoNulls()
+    words[1] = "z"
+    println(certain.last())
+    val a = arrayOf<Token?>(Token(1), Token(2))
+    val b = a.requireNoNulls()
+    a[0] = Token(7)
+    println(a === b)
+    println(b[0].number)
+    val list = listOf("a", null)
+    println(runCatching { list.requireNoNulls() }.exceptionOrNull()?.message)
+    println(runCatching { arrayOf<Int?>(null).requireNoNulls() }.exceptionOrNull() is IllegalArgumentException)
+}

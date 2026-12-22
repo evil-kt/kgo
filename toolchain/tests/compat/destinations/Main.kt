@@ -1,0 +1,25 @@
+fun main(){
+    val xs=intArrayOf(2,1,3,1)
+    val queue=xs.mapTo(ArrayDeque<Int>()) { it*2 }
+    println(queue.removeFirst())
+    println(queue)
+    val evens=xs.filterTo(mutableSetOf(2)) { it%2==1 }
+    println(evens)
+    val words=arrayOf("ab","c","12","23")
+    println(words.mapNotNullTo(mutableListOf()) {it.toIntOrNull()})
+    val dst=mutableListOf<String>()
+    println(words.mapIndexedTo(dst) {i,v -> i.toString()+v }===dst)
+    println(dst)
+    println(xs.associateByTo(linkedMapOf(), {it%2}, {it+1}))
+    println(xs.groupByTo(mutableMapOf()) {it%2})
+    println(xs.groupByTo(mutableMapOf(), {it%2}, {it*3}))
+    println("abc".mapTo(ArrayDeque<Int>()){it.code}.removeLast())
+    println(sequenceOf(5,1,5).toCollection(mutableSetOf()))
+    println(sequenceOf(3,4).associateTo(mutableMapOf()){it to it*2})
+    println(mapOf(3 to "a",1 to "b").mapTo(ArrayDeque<String>()){ it.value }.first())
+    println(words.filterNotTo(mutableListOf()){it.length==1})
+    println(listOf(3,4,5).flatMapTo(mutableListOf()) { listOf(it,it*2) })
+    val other:MutableCollection<Int> = mutableListOf()
+    xs.toCollection(other)
+    println(other)
+}

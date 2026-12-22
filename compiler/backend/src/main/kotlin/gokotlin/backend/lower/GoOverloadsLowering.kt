@@ -135,7 +135,7 @@ class GoOverloadsLowering : GoktLowering {
                 THROWS -> variant.annotations += a.deepCopyWithSymbols(variant)
                 GO_NAME -> if (goName != null) variant.annotations += (a.deepCopyWithSymbols(variant)).also { copy ->
                     val nameIndex = copy.symbol.owner.parameters.indexOfFirst { it.name.asString() == "name" }
-                    copy.arguments[nameIndex] = IrConstImpl(a.startOffset, a.endOffset, ctx.irBuiltIns.stringType, IrConstKind.String, goName + kept)
+                    copy.arguments[nameIndex] = makeConst(a.startOffset, a.endOffset, ctx.irBuiltIns.stringType, IrConstKind.String, goName + kept)
                 }
             }
             val call = IrCallImpl(f.startOffset, f.endOffset, f.returnType, f.symbol, 0, null, null)

@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line coroutines_papercuts.kt:7:1

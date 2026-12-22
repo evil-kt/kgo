@@ -1,0 +1,1 @@
+{"checks":{"alias":true,"byPointer":true,"byValue":false,"exported":true,"functionAssignable":true,"functionIdentity":false,"nominal":false,"nominalAssignable":false,"orderAndLabels":true,"returnType":false,"underlying":true,"unexported":false,"variadic":false},"fragments":4,"sdk":"go1.27.5"}

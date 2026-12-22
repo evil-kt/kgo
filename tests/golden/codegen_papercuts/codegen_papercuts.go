@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line codegen_papercuts.kt:4:1

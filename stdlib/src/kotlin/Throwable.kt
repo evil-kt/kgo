@@ -11,16 +11,16 @@ import gokotlin.internal.GoIntrinsic
 // `TypeMapper.EXCEPTIONS` in step.
 
 public open class Throwable {
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewThrowable(nil, nil)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewThrowable(nil, nil)")
     public constructor()
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewThrowable(\$0, nil)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewThrowable(\$0, nil)")
     public constructor(message: String?)
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewThrowable(\$0, \$1)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewThrowable(\$0, \$1)")
     public constructor(message: String?, cause: Throwable?)
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NewThrowableCause(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewThrowableCause(\$0)")
     public constructor(cause: Throwable?)
 
     @get:GoIntrinsic("\$0.Message()")
@@ -29,7 +29,7 @@ public open class Throwable {
     @get:GoIntrinsic("\$0.Cause()")
     public open val cause: Throwable?
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.PrintStackTrace(\$0)", statement = true)
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.PrintStackTrace(\$0)", statement = true)
     public fun printStackTrace()
 
     /** Records [exception] as suppressed by this one (S4-04): the close failure of `use` when the body failed too. */
@@ -39,7 +39,10 @@ public open class Throwable {
     /** The exceptions added by [addSuppressed], in order. */
     @get:GoIntrinsic("\$0.Suppressed()")
     public val suppressed: Array<Throwable>
+
+    @get:GoIntrinsic("\$0.Suppressed()")
+    public val suppressedExceptions: List<Throwable>
 }
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.StackTraceToString(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.StackTraceToString(\$0)")
 public fun Throwable.stackTraceToString(): String

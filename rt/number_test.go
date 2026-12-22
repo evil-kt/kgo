@@ -52,13 +52,13 @@ func TestAsNumber(t *testing.T) {
 	}{
 		{"int", func() { _ = AsNumber(3) }, ""},
 		{"double", func() { _ = AsNumber(2.5) }, ""},
-		{"string", func() { _ = AsNumber("x") }, "ClassCastException: string cannot be cast to kotlin.Number"},
-		{"char", func() { _ = AsNumber('c') }, "ClassCastException: int32 cannot be cast to kotlin.Number"},
+		{"string", func() { _ = AsNumber("x") }, "ClassCastException: kotlin.String cannot be cast to kotlin.Number"},
+		{"char", func() { _ = AsNumber('c') }, "ClassCastException: kotlin.Char cannot be cast to kotlin.Number"},
 		{"null", func() { _ = AsNumber(nil) }, "NullPointerException: null cannot be cast to non-null type kotlin.Number"},
 		{"nullable cast of null", func() { _ = AsNumberOrNilCast(nil) }, ""},
 		{"nullable cast of a long", func() { _ = AsNumberOrNilCast(int64(1)) }, ""},
-		{"nullable cast of a string", func() { _ = AsNumberOrNilCast("x") }, "ClassCastException: string cannot be cast to kotlin.Number"},
-		{"member of a non-number", func() { _ = NumberToInt("x") }, "ClassCastException: string cannot be cast to kotlin.Number"},
+		{"nullable cast of a string", func() { _ = AsNumberOrNilCast("x") }, "ClassCastException: kotlin.String cannot be cast to kotlin.Number"},
+		{"member of a non-number", func() { _ = NumberToInt("x") }, "ClassCastException: kotlin.String cannot be cast to kotlin.Number"},
 		{"member of null", func() { _ = NumberToDouble(nil) }, "NullPointerException: null cannot be cast to non-null type kotlin.Number"},
 	}
 	for _, tc := range tests {

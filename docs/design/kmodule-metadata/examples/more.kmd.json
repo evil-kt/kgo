@@ -1,0 +1,315 @@
+{
+  "format": "kotlin-go.kmd",
+  "major": 1,
+  "minor": 0,
+  "requires": [],
+  "module": "reflect.example/lib",
+  "package": ["demo", "people"],
+  "goPackage": "reflect.example/lib/models",
+  "unit": "More.kt",
+  "types": [
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Annotation"]}},
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["String"]}},
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["SourceOnly"]}
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["BinaryOnly"]}
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["RuntimeLabel"]}
+    },
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Int"]}},
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Any"]}},
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Counter"]}
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["String"]},
+      "nullable": true
+    },
+    {"kind": "parameter", "depth": 0, "index": 0},
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Comparable"]},
+      "args": [9]
+    },
+    {"kind": "parameter", "depth": 1, "index": 0},
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Ordered"]},
+      "args": [11]
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "collections"], "path": ["List"]},
+      "args": ["*"]
+    },
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["IntArray"]}}
+  ],
+  "declarations": [
+    {
+      "kind": "annotation",
+      "name": "SourceOnly",
+      "visibility": "public",
+      "modality": "open",
+      "supers": [0],
+      "annotations": [
+        {
+          "classifier": {"module": "@kotlin", "package": ["kotlin", "annotation"], "path": ["Retention"]},
+          "site": "declaration",
+          "arguments": [
+            {
+              "name": "value",
+              "value": {
+                "kind": "enum",
+                "classifier": {"module": "@kotlin", "package": ["kotlin", "annotation"], "path": ["AnnotationRetention"]},
+                "entry": "SOURCE"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["SourceOnly"],
+      "primary": true,
+      "parameters": [{"role": "value", "type": 1, "name": "payload"}],
+      "type": 2
+    },
+    {
+      "kind": "property",
+      "name": "payload",
+      "visibility": "public",
+      "owner": ["SourceOnly"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 2}],
+      "type": 1
+    },
+    {
+      "kind": "annotation",
+      "name": "BinaryOnly",
+      "visibility": "public",
+      "modality": "open",
+      "supers": [0],
+      "annotations": [
+        {
+          "classifier": {"module": "@kotlin", "package": ["kotlin", "annotation"], "path": ["Retention"]},
+          "site": "declaration",
+          "arguments": [
+            {
+              "name": "value",
+              "value": {
+                "kind": "enum",
+                "classifier": {"module": "@kotlin", "package": ["kotlin", "annotation"], "path": ["AnnotationRetention"]},
+                "entry": "BINARY"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["BinaryOnly"],
+      "primary": true,
+      "parameters": [{"role": "value", "type": 1, "name": "payload"}],
+      "type": 3
+    },
+    {
+      "kind": "property",
+      "name": "payload",
+      "visibility": "public",
+      "owner": ["BinaryOnly"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 3}],
+      "type": 1
+    },
+    {
+      "kind": "annotation",
+      "name": "RuntimeLabel",
+      "visibility": "public",
+      "modality": "open",
+      "supers": [0],
+      "annotations": [
+        {
+          "classifier": {"module": "@kotlin", "package": ["kotlin", "annotation"], "path": ["Retention"]},
+          "site": "declaration",
+          "arguments": [
+            {
+              "name": "value",
+              "value": {
+                "kind": "enum",
+                "classifier": {"module": "@kotlin", "package": ["kotlin", "annotation"], "path": ["AnnotationRetention"]},
+                "entry": "RUNTIME"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["RuntimeLabel"],
+      "primary": true,
+      "parameters": [{"role": "value", "type": 1, "name": "payload"}],
+      "type": 4
+    },
+    {
+      "kind": "property",
+      "name": "payload",
+      "visibility": "public",
+      "owner": ["RuntimeLabel"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 4}],
+      "type": 1
+    },
+    {"kind": "function", "name": "callCount", "visibility": "public", "modality": "final", "type": 5},
+    {
+      "kind": "class",
+      "name": "Counter",
+      "visibility": "public",
+      "modality": "final",
+      "supers": [6],
+      "annotations": [
+        {
+          "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["RuntimeLabel"]},
+          "site": "declaration",
+          "arguments": [{"name": "payload", "value": {"kind": "String", "text": "runtime"}}]
+        }
+      ]
+    },
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["Counter"],
+      "primary": true,
+      "parameters": [{"role": "value", "type": 5, "name": "start"}],
+      "type": 7
+    },
+    {
+      "kind": "property",
+      "name": "start",
+      "visibility": "public",
+      "owner": ["Counter"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 7}],
+      "type": 5
+    },
+    {
+      "kind": "property",
+      "name": "limit",
+      "visibility": "public",
+      "owner": ["Counter"],
+      "modality": "final",
+      "setter": "private",
+      "parameters": [{"role": "instance", "type": 7}],
+      "type": 5
+    },
+    {
+      "kind": "function",
+      "name": "advance",
+      "visibility": "public",
+      "owner": ["Counter"],
+      "modality": "final",
+      "parameters": [
+        {"role": "instance", "type": 7},
+        {"role": "value", "type": 5, "name": "step", "optional": true},
+        {"role": "value", "type": 5, "name": "total", "optional": true},
+        {"role": "value", "type": 1, "name": "suffix"}
+      ],
+      "type": 1
+    },
+    {
+      "kind": "function",
+      "name": "describe",
+      "visibility": "public",
+      "owner": ["Counter"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 7}, {"role": "value", "type": 1, "name": "value"}],
+      "type": 1
+    },
+    {
+      "kind": "function",
+      "name": "describe",
+      "visibility": "public",
+      "owner": ["Counter"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 7}, {"role": "value", "type": 5, "name": "value"}],
+      "type": 1
+    },
+    {
+      "kind": "function",
+      "name": "optional",
+      "visibility": "public",
+      "owner": ["Counter"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 7}, {"role": "value", "type": 8, "name": "value", "optional": true}],
+      "type": 8
+    },
+    {
+      "kind": "class",
+      "name": "Ordered",
+      "visibility": "public",
+      "generics": [{"name": "T", "variance": "invariant", "bounds": [10]}],
+      "modality": "final",
+      "supers": [6]
+    },
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["Ordered"],
+      "primary": true,
+      "parameters": [{"role": "value", "type": 11, "name": "item"}],
+      "type": 12
+    },
+    {
+      "kind": "property",
+      "name": "item",
+      "visibility": "public",
+      "owner": ["Ordered"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 12}],
+      "type": 11
+    },
+    {
+      "kind": "function",
+      "name": "projected",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [{"role": "value", "type": 13, "name": "values"}],
+      "type": 13
+    },
+    {
+      "kind": "function",
+      "name": "delayed",
+      "visibility": "public",
+      "modality": "final",
+      "flags": ["suspend"],
+      "parameters": [{"role": "value", "type": 5, "name": "x"}],
+      "type": 1
+    },
+    {
+      "kind": "function",
+      "name": "counted",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [{"role": "value", "type": 14, "name": "values", "varargElement": 5}],
+      "type": 5
+    }
+  ]
+}

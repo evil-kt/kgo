@@ -6,7 +6,7 @@ import (
 	"goldencase/shapes"
 	"strconv"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line ../Zoo.kt:6:1

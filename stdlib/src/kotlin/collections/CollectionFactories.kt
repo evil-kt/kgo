@@ -2,6 +2,8 @@
 
 package kotlin.collections
 
+import kotlin.contracts.*
+
 import gokotlin.internal.GoIntrinsic
 
 // Collection literals (S2-03): the elements are the literal of the Go type. `$R` is the Go type of the result, `$T0` of the first
@@ -16,9 +18,9 @@ public fun <T> emptyList(): List<T>
 @GoIntrinsic("&[]\$T0{\$0}")
 public fun <T> mutableListOf(vararg elements: T): MutableList<T>
 
-/** An `ArrayList` is a `MutableList` (the typealias below), so this is [mutableListOf] (P-258). */
+/** A mutable array-backed list in argument order. */
 @GoIntrinsic("&[]\$T0{\$0}")
-public fun <T> arrayListOf(vararg elements: T): MutableList<T>
+public fun <T> arrayListOf(vararg elements: T): ArrayList<T>
 
 @GoIntrinsic("\$R{\$0: {}}")
 public fun <T> setOf(vararg elements: T): Set<T>
@@ -29,9 +31,9 @@ public fun <T> emptySet(): Set<T>
 @GoIntrinsic("\$R{\$0: {}}")
 public fun <T> mutableSetOf(vararg elements: T): MutableSet<T>
 
-/** A set is a Go map: `HashSet` is the same set as `mutableSetOf`, with the order of a Go map (Q197: sort what you print; P-116). */
+/** A mutable hash set containing the distinct input elements. */
 @GoIntrinsic("\$R{\$0: {}}")
-public fun <T> hashSetOf(vararg elements: T): MutableSet<T>
+public fun <T> hashSetOf(vararg elements: T): HashSet<T>
 
 @GoIntrinsic("\$R{\$0}")
 public fun <K, V> mapOf(vararg pairs: Pair<K, V>): Map<K, V>
@@ -43,7 +45,7 @@ public fun <K, V> emptyMap(): Map<K, V>
 public fun <K, V> mutableMapOf(vararg pairs: Pair<K, V>): MutableMap<K, V>
 
 /** The value of [key]; a missing key throws `NoSuchElementException` ("Key k is missing in the map.") as in Kotlin (P-10, Q63). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.GetValue(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.GetValue(\$0, \$1)")
 public fun <K, V> Map<K, V>.getValue(key: K): V
 
 /** `List(size) { index -> element }` (P-123, Q479): the function of the same name as the interface, as in Kotlin. */
@@ -67,73 +69,15 @@ public inline fun <T> MutableList(size: Int, init: (Int) -> T): MutableList<T> {
 }
 
 public inline fun <E> buildList(builderAction: MutableList<E>.() -> Unit): List<E> {
-    val list = mutableListOf<E>()
+    contract { callsInPlace(builderAction, InvocationKind.EXACTLY_ONCE) }
+    val list = startBuilding(mutableListOf<E>())
     list.builderAction()
-    return list
+    return finishBuilding(list)
 }
 
 public inline fun <K, V> buildMap(builderAction: MutableMap<K, V>.() -> Unit): Map<K, V> {
-    val map = mutableMapOf<K, V>()
+    contract { callsInPlace(builderAction, InvocationKind.EXACTLY_ONCE) }
+    val map = startBuilding(mutableMapOf<K, V>())
     map.builderAction()
-    return map
+    return finishBuilding(map)
 }
-
-// Java-style names that Kotlin code uses (P-62): the Go types are the ones of `MutableList` / `MutableMap`. A `LinkedHashMap` does not keep the insertion
-// order and a `HashMap` has no stable order either (Q197, D14): both are the plain Go map; `keys.sorted()` is the ordered walk.
-public typealias ArrayList<E> = MutableList<E>
-public typealias HashMap<K, V> = MutableMap<K, V>
-public typealias LinkedHashMap<K, V> = MutableMap<K, V>
-public typealias HashSet<E> = MutableSet<E>
-
-@GoIntrinsic("\$R{}")
-public fun <E> HashSet(): MutableSet<E>
-
-public inline fun <E> HashSet(elements: Collection<E>): MutableSet<E> {
-    val result = mutableSetOf<E>()
-    for (x in elements) {
-        result.add(x)
-    }
-    return result
-}
-
-@GoIntrinsic("&[]\$T0{}")
-public fun <E> ArrayList(): MutableList<E>
-
-/** The capacity is a hint: the list is empty, with room for [initialCapacity] elements. */
-public inline fun <E> ArrayList(initialCapacity: Int): MutableList<E> {
-    val result = mutableListOf<E>()
-    result.ensureCapacity(initialCapacity)
-    return result
-}
-
-/** A new list of the elements, in order: a copy of the slice as `toMutableList()` (P-197). */
-@GoIntrinsic("&append([]\$T0{}, \$0...)")
-public fun <E> ArrayList(elements: Collection<E>): MutableList<E>
-
-/** A new list of the elements of a set (a Go map, so in the random order of a Go map walk, Q197). */
-public inline fun <E> ArrayList(elements: Set<E>): MutableList<E> {
-    val result = mutableListOf<E>()
-    result.ensureCapacity(elements.size)
-    for (x in elements) {
-        result.add(x)
-    }
-    return result
-}
-
-@GoIntrinsic("\$R{}")
-public fun <K, V> HashMap(): MutableMap<K, V>
-
-@GoIntrinsic("\$R{}")
-public fun <K, V> LinkedHashMap(): MutableMap<K, V>
-
-/** A new map of the entries of [original] (P-335, MK-16): `maps.Clone`, a shallow copy; the Go map walk order is random (Q197), as for the original. */
-@GoIntrinsic("maps.Clone(\$0)")
-public fun <K, V> HashMap(original: Map<K, V>): MutableMap<K, V>
-
-/** The same as `HashMap(original)`: [LinkedHashMap] is the plain Go map (Q197). */
-@GoIntrinsic("maps.Clone(\$0)")
-public fun <K, V> LinkedHashMap(original: Map<K, V>): MutableMap<K, V>
-
-/** An empty array of [T] (P-335, MK-14): `[]T{}`. */
-@GoIntrinsic("\$R{}")
-public fun <T> emptyArray(): Array<T>

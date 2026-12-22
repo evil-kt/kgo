@@ -3,66 +3,53 @@
 package kotlin.sequences
 
 import gokotlin.internal.GoIntrinsic
+import gokotlin.internal.GoRuntime
 import gokotlin.internal.seq
 import kotlin.collections.panicEmptyCollection
 
-// P-06 (ADR-0023): `Sequence<T>` is Go's `iter.Seq[T]`, a function that is handed `yield`. Every operator returns a new such function and runs nothing,
-// the terminal operations and `for (x in seq)` (`for x := range seq`) pull the elements through the whole chain one at a time, so the interleaving of
-// side effects (`onEach { println(it) }`) and the early end of an infinite sequence are Kotlin's.
-// Where an operator does not look at what an element is, it is a generic function of rt/seq.go (`rt.SeqMap(xs, f)`); where Kotlin semantics of the element
-// matter (equality for `distinct`, nullable results of `mapNotNull`, `firstOrNull`) it is an inline function over the `seq { yield -> ... }` primitive and
-// plain Go loops, like the collection operators. `sequence { yield(x) }` and `iterator { }` need suspend lambdas and are not provided (Q214, P-02).
+// Kotlin/Go keeps an iterator factory and a Go traversal in KSequence.
+// Acquiring a cursor, checking availability and consuming an element
+// are separate operations. The source backend uses iter.Seq directly.
 
-/** Only a Go `iter.Seq` stands behind it: a class of the program cannot implement it. Used by `for (x in seq)`. */
-public class Sequence<out T> private constructor() {
+/** A lazy sequence. Custom implementations return an iterator for each traversal. */
+public interface Sequence<out T> {
+    public companion object {
+        @ExperimentalCollectionLiteralsApi
+        public inline operator fun <E> of(): Sequence<E> = emptySequence<E>()
+        @ExperimentalCollectionLiteralsApi
+        public inline operator fun <E> of(element: E): Sequence<E> = sequenceOf(element)
+        @ExperimentalCollectionLiteralsApi
+        @GoIntrinsic("slices.Values([]\$T0{\$0})")
+        public operator fun <E> of(vararg elements: E): Sequence<E>
+    }
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqIterator(\$0)")
     public operator fun iterator(): Iterator<T>
 }
 
 // ------------------------------------------------------------ sources
 
 /** `emptySequence<T>()`. */
-public inline fun <T> emptySequence(): Sequence<T> = seq { _ -> }
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.EmptySequence[\$T0]()")
+public fun <T> emptySequence(): Sequence<T>
 
 /** The elements in order: Go's `slices.Values([]T{...})`. */
 @GoIntrinsic("slices.Values([]\$T0{\$0})")
 public fun <T> sequenceOf(vararg elements: T): Sequence<T>
 
+@GoIntrinsic("slices.Values([]\$T0{\$0})")
+public fun <T> sequenceOf(element: T): Sequence<T>
+
+public inline fun <T> sequenceOf(): Sequence<T> = emptySequence()
+
 /** A sequence is its own `asSequence()`. */
 public inline fun <T> Sequence<T>.asSequence(): Sequence<T> = this
-
-/** The elements of the list (a Go slice, read-only: its length is fixed when the sequence is made). */
-@GoIntrinsic("slices.Values(\$0)")
-public fun <T> List<T>.asSequence(): Sequence<T>
-
-/** A `MutableList` is a pointer to the slice (ADR-0004): the sequence is a view that reads the list when it is iterated, so elements added later are seen, as in Kotlin. */
-public inline fun <T> MutableList<T>.asSequence(): Sequence<T> = seq { `yield` ->
-    for (element in this) {
-        if (!`yield`(element)) {
-            return@seq
-        }
-    }
-}
-
-@GoIntrinsic("slices.Values(\$0)")
-public fun <T> Array<T>.asSequence(): Sequence<T>
-
-/** The elements of the set, in Go's map order (D14); `sorted()` makes the order stable. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqOfSet(\$0)")
-public fun <T> Set<T>.asSequence(): Sequence<T>
-
-/** The entries of the map, in Go's map order. They are `Map.Entry` values, usable in lambdas (`entry.key`, `entry.value`), not as a value kept elsewhere. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqOfMap(\$0)")
-public fun <K, V> Map<K, V>.asSequence(): Sequence<Map.Entry<K, V>>
-
-/** A value that implements `Iterable` (a class of the program with `iterator()`). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqOfIterable(\$0)")
-public fun <T> Iterable<T>.asSequence(): Sequence<T>
 
 /** `(a..b).asSequence()`, `(a until b).asSequence()` of `Int` and `Long`: the backend makes it `rt.SeqRange(a, b)` (a range is no value, only these two shapes are read). */
 public fun kotlin.ranges.IntRange.asSequence(): Sequence<Int>
 public fun kotlin.ranges.LongRange.asSequence(): Sequence<Long>
 
 /** `seed, f(seed), f(f(seed)), ...` up to the first `null`; each iteration of the sequence starts again from [seed]. A `null` seed is the empty sequence. */
+@kotlin.internal.LowPriorityInOverloadResolution
 public inline fun <T : Any> generateSequence(seed: T?, crossinline nextFunction: (T) -> T?): Sequence<T> = seq { `yield` ->
     var current = seed
     while (current != null) {
@@ -75,19 +62,14 @@ public inline fun <T : Any> generateSequence(seed: T?, crossinline nextFunction:
 
 /** The values of [nextFunction] up to the first `null`. Like Kotlin's, it can be iterated only once (`IllegalStateException` on the second iteration). */
 public inline fun <T : Any> generateSequence(crossinline nextFunction: () -> T?): Sequence<T> {
-    var consumed = false
-    return seq { `yield` ->
-        if (consumed) {
-            throw IllegalStateException("This sequence can be consumed only once.")
-        }
-        consumed = true
+    return seq<T> { `yield` ->
         while (true) {
             val next = nextFunction()
             if (next == null || !`yield`(next!!)) {
                 return@seq
             }
         }
-    }
+    }.constrainOnce()
 }
 
 /** The first value is [seedFunction]'s (called on each iteration), then each next one from the previous; it ends at the first `null`. */
@@ -103,55 +85,59 @@ public inline fun <T : Any> generateSequence(crossinline seedFunction: () -> T?,
 
 // ------------------------------------------------------------ lazy operators (rt/seq.go)
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqMap(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqMap(\$0, \$1)")
 public fun <T, R> Sequence<T>.map(transform: (T) -> R): Sequence<R>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqMapIndexed(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqMapIndexed(\$0, \$1)")
 public fun <T, R> Sequence<T>.mapIndexed(transform: (index: Int, T) -> R): Sequence<R>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqFilter(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqFilter(\$0, \$1)")
 public fun <T> Sequence<T>.filter(predicate: (T) -> Boolean): Sequence<T>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqFilterNot(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqFilterNot(\$0, \$1)")
 public fun <T> Sequence<T>.filterNot(predicate: (T) -> Boolean): Sequence<T>
 
 /** [action] runs for each element as it passes through, before the next operator sees it. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqOnEach(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqOnEach(\$0, \$1)")
 public fun <T> Sequence<T>.onEach(action: (T) -> Unit): Sequence<T>
 
 /** The source is not asked for an element after the [n]-th, so `take(3)` ends an infinite sequence. A negative [n] throws `IllegalArgumentException` at once. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqTake(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqTake(\$0, \$1)")
 public fun <T> Sequence<T>.take(n: Int): Sequence<T>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqDrop(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqDrop(\$0, \$1)")
 public fun <T> Sequence<T>.drop(n: Int): Sequence<T>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqTakeWhile(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqTakeWhile(\$0, \$1)")
 public fun <T> Sequence<T>.takeWhile(predicate: (T) -> Boolean): Sequence<T>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqDropWhile(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqDropWhile(\$0, \$1)")
 public fun <T> Sequence<T>.dropWhile(predicate: (T) -> Boolean): Sequence<T>
 
-/** [transform] returns a `Sequence` (Kotlin also takes an `Iterable`; not provided). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqFlatMap(\$0, \$1)")
+@OverloadResolutionByLambdaReturnType
+public inline fun <T,R> Sequence<T>.flatMap(crossinline transform:(T)->Iterable<R>):Sequence<R> =
+    map { transform(it).asSequence() }.flatten()
+
+@OverloadResolutionByLambdaReturnType
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqFlatMap(\$0, \$1)")
 public fun <T, R> Sequence<T>.flatMap(transform: (T) -> Sequence<R>): Sequence<R>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqFlatten(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqFlatten(\$0)")
 public fun <T> Sequence<Sequence<T>>.flatten(): Sequence<T>
 
 /** The pairs of the elements at the same position, until the shorter sequence ends. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqZip(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqZip(\$0, \$1)")
 public infix fun <T, R> Sequence<T>.zip(other: Sequence<R>): Sequence<Pair<T, R>>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqZipWith(\$0, \$1, \$2)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqZipWith(\$0, \$1, \$2)")
 public fun <T, R, V> Sequence<T>.zip(other: Sequence<R>, transform: (a: T, b: R) -> V): Sequence<V>
 
 /** Lists of [size] elements, the last one possibly shorter. A [size] below 1 throws `IllegalArgumentException` at once. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqChunked(\$0, \$1)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqChunked(\$0, \$1)")
 public fun <T> Sequence<T>.chunked(size: Int): Sequence<List<T>>
 
-/** Only meaningful as the source of a `for` loop: `for ((i, x) in seq.withIndex())` (an `IndexedValue` object does not exist, as for a list). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqIndexed(\$0)")
+/** The index starts at zero for each traversal of the sequence. */
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqIndexedValues(\$0)")
 public fun <T> Sequence<T>.withIndex(): Sequence<IndexedValue<T>>
 
 // The operators that look at the element itself are Kotlin over `seq { yield -> ... }`: equality (`distinct`), a nullable result (`mapNotNull`), the order of
@@ -204,13 +190,13 @@ public inline fun <T : Comparable<T>> Sequence<T>.sortedDescending(): Sequence<T
 }
 
 /** Stable; the keys are ordered as Kotlin orders them (`rt.Compare`), the selector is called for each comparison. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqSortedBy(\$0, \$1)")
-public fun <T, K : Comparable<K>> Sequence<T>.sortedBy(selector: (T) -> K): Sequence<T>
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqSortedBy(\$0, \$1)")
+public fun <T, K : Comparable<K>> Sequence<T>.sortedBy(selector: (T) -> K?): Sequence<T>
 
 // ------------------------------------------------------------ terminal operations (plain Go loops, like the collection operators)
 
 /** A new list; an empty sequence is an empty list. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SeqToList(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqToList(\$0)")
 public fun <T> Sequence<T>.toList(): List<T>
 
 public inline fun <T> Sequence<T>.toMutableList(): MutableList<T> {
@@ -253,13 +239,11 @@ public inline fun <T, R> Sequence<T>.fold(initial: R, operation: (acc: R, T) -> 
 
 /** Fails on an empty sequence (Kotlin: `UnsupportedOperationException`). */
 public inline fun <S, T : S> Sequence<T>.reduce(operation: (acc: S, T) -> S): S {
-    val all = this.toList()
-    if (all.isEmpty()) {
-        throw UnsupportedOperationException("Empty sequence can't be reduced.")
-    }
-    var accumulator: S = all[0]
-    for (i in 1 until all.size) {
-        accumulator = operation(accumulator, all[i])
+    val cursor = iterator()
+    if (!cursor.hasNext()) throw UnsupportedOperationException("Empty sequence can't be reduced.")
+    var accumulator: S = cursor.next()
+    while (cursor.hasNext()) {
+        accumulator = operation(accumulator, cursor.next())
     }
     return accumulator
 }
@@ -268,6 +252,7 @@ public inline fun <T> Sequence<T>.count(): Int {
     var count = 0
     for (element in this) {
         count++
+        if (count < 0) throw ArithmeticException("Count overflow has happened.")
     }
     return count
 }
@@ -277,17 +262,14 @@ public inline fun <T> Sequence<T>.count(predicate: (T) -> Boolean): Int {
     for (element in this) {
         if (predicate(element)) {
             count++
+            if (count < 0) throw ArithmeticException("Count overflow has happened.")
         }
     }
     return count
 }
 
-public inline fun <T> Sequence<T>.any(): Boolean {
-    for (element in this) {
-        return true
-    }
-    return false
-}
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SeqAny(\$0)")
+public fun <T> Sequence<T>.any(): Boolean
 
 public inline fun <T> Sequence<T>.any(predicate: (T) -> Boolean): Boolean {
     for (element in this) {
@@ -298,12 +280,7 @@ public inline fun <T> Sequence<T>.any(predicate: (T) -> Boolean): Boolean {
     return false
 }
 
-public inline fun <T> Sequence<T>.none(): Boolean {
-    for (element in this) {
-        return false
-    }
-    return true
-}
+public inline fun <T> Sequence<T>.none(): Boolean = !any()
 
 public inline fun <T> Sequence<T>.none(predicate: (T) -> Boolean): Boolean {
     for (element in this) {
@@ -376,52 +353,78 @@ public inline fun <T> Sequence<T>.find(predicate: (T) -> Boolean): T? {
 
 /** Fails on an empty sequence (`NoSuchElementException`); the whole sequence is read. */
 public inline fun <T> Sequence<T>.last(): T {
-    val all = this.toList()
-    if (all.isEmpty()) {
-        panicEmptyCollection("Sequence is empty.")
-    }
-    return all[all.size - 1]
+    val cursor = iterator()
+    if (!cursor.hasNext()) panicEmptyCollection("Sequence is empty.")
+    var result = cursor.next()
+    while (cursor.hasNext()) result = cursor.next()
+    return result
 }
 
 public inline fun <T> Sequence<T>.lastOrNull(): T? {
-    val all = this.toList()
-    if (all.isEmpty()) {
-        return null
-    }
-    return all[all.size - 1]
+    var result: T? = null
+    for (item in this) result = item
+    return result
 }
 
 /** Fails with `IndexOutOfBoundsException` when the sequence has no element at [index]; the source is read up to it only. */
 public inline fun <T> Sequence<T>.elementAt(index: Int): T {
-    var position = 0
-    for (element in this) {
-        if (position == index) {
-            return element
-        }
-        position++
+    if (index >= 0) {
+        var position = 0
+        for (element in this) if (position++ == index) return element
     }
     throw IndexOutOfBoundsException("Sequence doesn't contain element at index $index.")
 }
 
 public inline fun <T> Sequence<T>.elementAtOrNull(index: Int): T? {
+    if (index < 0) return null
     var position = 0
-    for (element in this) {
-        if (position == index) {
-            return element
-        }
-        position++
-    }
+    for (element in this) if (position++ == index) return element
     return null
 }
 
-/** Fails on an empty sequence (`NoSuchElementException`). */
-public inline fun <T : Comparable<T>> Sequence<T>.max(): T = this.toList().max()
+public inline fun <T : Comparable<T>> Sequence<T>.max(): T {
+    val cursor = iterator()
+    if (!cursor.hasNext()) throw NoSuchElementException()
+    var best = cursor.next()
+    while (cursor.hasNext()) {
+        val item = cursor.next()
+        if (best < item) best = item
+    }
+    return best
+}
 
-public inline fun <T : Comparable<T>> Sequence<T>.min(): T = this.toList().min()
+public inline fun <T : Comparable<T>> Sequence<T>.min(): T {
+    val cursor = iterator()
+    if (!cursor.hasNext()) throw NoSuchElementException()
+    var best = cursor.next()
+    while (cursor.hasNext()) {
+        val item = cursor.next()
+        if (best > item) best = item
+    }
+    return best
+}
 
-public inline fun <T : Comparable<T>> Sequence<T>.maxOrNull(): T? = this.toList().maxOrNull()
+public inline fun <T : Comparable<T>> Sequence<T>.maxOrNull(): T? {
+    val cursor = iterator()
+    if (!cursor.hasNext()) return null
+    var best = cursor.next()
+    while (cursor.hasNext()) {
+        val item = cursor.next()
+        if (best < item) best = item
+    }
+    return best
+}
 
-public inline fun <T : Comparable<T>> Sequence<T>.minOrNull(): T? = this.toList().minOrNull()
+public inline fun <T : Comparable<T>> Sequence<T>.minOrNull(): T? {
+    val cursor = iterator()
+    if (!cursor.hasNext()) return null
+    var best = cursor.next()
+    while (cursor.hasNext()) {
+        val item = cursor.next()
+        if (best > item) best = item
+    }
+    return best
+}
 
 public inline fun Sequence<Int>.sum(): Int {
     var total = 0
@@ -468,7 +471,6 @@ public inline fun Sequence<Double>.average(): Double {
     return total / count.toDouble()
 }
 
-@OverloadResolutionByLambdaReturnType
 public inline fun <T> Sequence<T>.sumOf(selector: (T) -> Int): Int {
     var total = 0
     for (element in this) {
@@ -496,47 +498,52 @@ public inline fun <T> Sequence<T>.sumOf(selector: (T) -> Double): Double {
 }
 
 public inline fun <T> Sequence<T>.joinToString(separator: String = ", ", prefix: String = "", postfix: String = ""): String {
-    var result = prefix
+    val result = StringBuilder(prefix)
     var index = 0
     for (element in this) {
         if (index > 0) {
-            result += separator
+            result.append(separator)
         }
         index++
-        result += element
+        result.append(element.toString())
     }
-    return result + postfix
+    return result.append(postfix).toString()
 }
 
 public inline fun <T> Sequence<T>.joinToString(
     separator: String = ", ",
     prefix: String = "",
     postfix: String = "",
-    transform: (T) -> String,
+    transform: (T) -> CharSequence,
 ): String {
-    var result = prefix
+    val result = StringBuilder(prefix)
     var index = 0
     for (element in this) {
         if (index > 0) {
-            result += separator
+            result.append(separator)
         }
         index++
-        result += transform(element)
+        result.append(transform(element))
     }
-    return result + postfix
+    return result.append(postfix).toString()
 }
 
-// ------------------------------------------------------------ the builders that need suspend functions (not provided, Q214)
-
-/** The receiver of the block of `sequence { yield(x) }`; declared so that the program type-checks up to the call, which is an error. */
+// A new continuation is created for each traversal.
+@kotlin.coroutines.RestrictsSuspension
+@GoRuntime("SequenceScope")
 public abstract class SequenceScope<in T> private constructor() {
+    @GoIntrinsic("\$0.Yield(ctx, \$1)", statement = true)
     public abstract suspend fun yield(value: T)
+    @GoIntrinsic("\$0.YieldElements(ctx, \$1)", statement = true)
     public abstract suspend fun yieldAll(elements: Iterable<T>)
+    @GoIntrinsic("\$0.YieldIterator(ctx, \$1)", statement = true)
+    public abstract suspend fun yieldAll(iterator: Iterator<T>)
+    @GoIntrinsic("\$0.YieldAll(ctx, \$1)", statement = true)
     public abstract suspend fun yieldAll(sequence: Sequence<T>)
 }
 
-@Deprecated("`sequence { yield(x) }` needs suspend functions, which the dialect does not have yet (P-02, Q214): build the sequence with generateSequence, sequenceOf and the operators", level = DeprecationLevel.ERROR)
-public fun <T> sequence(block: suspend SequenceScope<T>.() -> Unit): Sequence<T>
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewSequence(\$0)")
+public fun <T> sequence(@BuilderInference block: suspend SequenceScope<T>.() -> Unit): Sequence<T>
 
-@Deprecated("`iterator { yield(x) }` needs suspend functions, which the dialect does not have yet (P-02, Q214): build the sequence with generateSequence, sequenceOf and the operators", level = DeprecationLevel.ERROR)
-public fun <T> iterator(block: suspend SequenceScope<T>.() -> Unit): Iterator<T>
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewSequenceIterator(\$0)")
+public fun <T> iterator(@BuilderInference block: suspend SequenceScope<T>.() -> Unit): Iterator<T>

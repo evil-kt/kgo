@@ -1,0 +1,23 @@
+@file:OptIn(ExperimentalUnsignedTypes::class, ExperimentalStdlibApi::class)
+import kotlin.random.Random
+fun main() {
+    val a = intArrayOf(1, 4, 2, 4, 3)
+    println(a.map { it * 3 }.filter { it > 5 })
+    println(a.findLast { it > 3 })
+    println(a.getOrNull(-1))
+    println(a.getOrElse(99) { it + 1 })
+    println(a.distinctBy { it % 3 })
+    println(a.copyOf(7) { it }.joinToString())
+    println((a + 42).reversedArray().joinToString())
+    a.shuffle(Random(49))
+    println(a.joinToString())
+    val b = uintArrayOf(1u, 2u, 4294967295u)
+    println(b.sum())
+    println((UInt.MAX_VALUE + 1u).toInt())
+    println((1u shl 32).toInt())
+    println(b.map { it.toInt() })
+    println(FloatArray(4) { it.toFloat() }.mapIndexed { i, v -> v.toInt() + i })
+    println(arrayOf("a", "bc", "def").map { it.length })
+    println(charArrayOf('x','y','x').indexOfLast { it == 'x' })
+    println(booleanArrayOf(false, true).filter { it })
+}

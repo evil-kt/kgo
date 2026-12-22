@@ -5,8 +5,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/CaspianVahagn/gokotlin/bind/internal/load"
-	"github.com/CaspianVahagn/gokotlin/bind/internal/outparams"
+	"github.com/evil-kt/kgo/bind/internal/load"
+	"github.com/evil-kt/kgo/bind/internal/outparams"
 )
 
 // Accepted so that `go test ./... -update` (golden rewrite in internal/app) does not fail here.
@@ -60,6 +60,10 @@ func TestSynthetic(t *testing.T) {
 			{"Odd.v", true, false, false},
 			{"Touch.v", false, false, false},
 			{"ViaIface.v", false, true, false},
+			{"Dispatch.Call.v", false, true, false},
+			{"Dispatch.Other.v", false, false, false},
+			{"Reflected.v", false, true, false},
+			{"OnlyAssert.v", false, false, false},
 			{"FillSlice.dest", false, false, true},
 			{"Dec.Decode.v", true, false, false},
 			{"Joined.v", true, false, false},

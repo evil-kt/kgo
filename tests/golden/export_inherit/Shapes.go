@@ -5,7 +5,7 @@ package shapes
 import (
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line ../Shapes.kt:6:1

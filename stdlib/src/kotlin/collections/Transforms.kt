@@ -20,29 +20,29 @@ public fun <E> MutableList<E>.ensureCapacity(additional: Int)
 public fun <E> listWithAppended(list: List<E>, element: E): List<E>
 
 /** Sorted copy (`rt.SortedOrdered`: `slices.Sorted` would give a nil slice for an empty list, which is a `null`, ADR-0019); the receiver is not changed. Elements must be a Go ordered type (numbers, `String`). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SortedOrdered(\$0)", unorderedTarget = "`github.com/CaspianVahagn/gokotlin/rt`.Sorted(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SortedOrdered(\$0)", unorderedTarget = "`github.com/evil-kt/kgo/rt`.Sorted(\$0)")
 public fun <T : Comparable<T>> List<T>.sorted(): List<T>
 
 /** `Double` order is Kotlin's: NaN last (`rt.Sorted` compares with `rt.Compare`; `slices.Sort` would put NaN first, Q206). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Sorted(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.Sorted(\$0)")
 public fun List<Double>.sorted(): List<Double>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Sorted(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.Sorted(\$0)")
 public fun List<Float>.sorted(): List<Float>
 
 /** Copy sorted the greatest first (stable); the receiver is not changed. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SortedDescendingOrdered(\$0)", unorderedTarget = "`github.com/CaspianVahagn/gokotlin/rt`.SortedDescending(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SortedDescendingOrdered(\$0)", unorderedTarget = "`github.com/evil-kt/kgo/rt`.SortedDescending(\$0)")
 public fun <T : Comparable<T>> List<T>.sortedDescending(): List<T>
 
 /** NaN comes first, as in Kotlin. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SortedDescending(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SortedDescending(\$0)")
 public fun List<Double>.sortedDescending(): List<Double>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SortedDescending(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SortedDescending(\$0)")
 public fun List<Float>.sortedDescending(): List<Float>
 
 /** The elements of a set in order, as a list (`m.keys.sorted()` is the keys of a map in order). Go's map order is random, this is the way to a stable one. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SortedKeys(\$0)", unorderedTarget = "`github.com/CaspianVahagn/gokotlin/rt`.SortedKeysFunc(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SortedKeys(\$0)", unorderedTarget = "`github.com/evil-kt/kgo/rt`.SortedKeysFunc(\$0)")
 public fun <T : Comparable<T>> Set<T>.sorted(): List<T>
 
 public inline fun <T> List<T>.forEach(action: (T) -> Unit) {
@@ -101,25 +101,6 @@ public inline fun <reified R> List<*>.filterIsInstance(): List<R> {
     for (element in this) {
         if (element is R) {
             result.add(element)
-        }
-    }
-    return result
-}
-
-/** P-142: runs [action] on each element and returns the list itself (Kotlin's `onEach` of a collection). */
-public inline fun <T> List<T>.onEach(action: (T) -> Unit): List<T> {
-    for (element in this) {
-        action(element)
-    }
-    return this
-}
-
-/** `transform` returns a `List` (Kotlin: `Iterable`); the results are concatenated in order. */
-public inline fun <T, R> List<T>.flatMap(transform: (T) -> List<R>): List<R> {
-    val result = mutableListOf<R>()
-    for (element in this) {
-        for (inner in transform(element)) {
-            result.add(inner)
         }
     }
     return result
@@ -212,23 +193,23 @@ public inline fun <T> Iterable<T>.sortedWith(comparator: Comparator<T>): List<T>
 }
 
 /** The elements ordered by the value of [selector], smallest first; stable (equal keys keep their order), the receiver is unchanged. */
-public inline fun <T, K : Comparable<K>> List<T>.sortedBy(crossinline selector: (T) -> K): List<T> {
+public inline fun <T, K : Comparable<K>> List<T>.sortedBy(crossinline selector: (T) -> K?): List<T> {
     val result = cloneForSort()
     result.sortStableInPlace { a, b ->
         val x = selector(a)
         val y = selector(b)
-        if (x < y) -1 else if (x > y) 1 else 0
+        compareValues(x,y)
     }
     return result
 }
 
 /** As [sortedBy], with the elements of larger keys first; equal keys keep their order. */
-public inline fun <T, K : Comparable<K>> List<T>.sortedByDescending(crossinline selector: (T) -> K): List<T> {
+public inline fun <T, K : Comparable<K>> List<T>.sortedByDescending(crossinline selector: (T) -> K?): List<T> {
     val result = cloneForSort()
     result.sortStableInPlace { a, b ->
         val x = selector(a)
         val y = selector(b)
-        if (x > y) -1 else if (x < y) 1 else 0
+        compareValues(y,x)
     }
     return result
 }
@@ -242,9 +223,9 @@ public inline fun <T> List<T>.reversed(): List<T> {
     return result
 }
 
-/** A negative [n] gives an empty list (Kotlin throws IllegalArgumentException; S2-09 / S4). */
 public inline fun <T> List<T>.take(n: Int): List<T> {
-    val end = if (n < 0) 0 else if (n < size) n else size
+    require(n>=0) { "Requested element count $n is less than zero." }
+    val end = if (n < size) n else size
     val result = mutableListOf<T>()
     result.ensureCapacity(end)
     for (i in 0 until end) {
@@ -253,9 +234,9 @@ public inline fun <T> List<T>.take(n: Int): List<T> {
     return result
 }
 
-/** A negative [n] drops nothing (Kotlin throws IllegalArgumentException; S2-09 / S4). */
 public inline fun <T> List<T>.drop(n: Int): List<T> {
-    val start = if (n < 0) 0 else if (n < size) n else size
+    require(n>=0) { "Requested element count $n is less than zero." }
+    val start = if (n < size) n else size
     val result = mutableListOf<T>()
     result.ensureCapacity(size - start)
     for (i in start until size) {
@@ -264,9 +245,9 @@ public inline fun <T> List<T>.drop(n: Int): List<T> {
     return result
 }
 
-/** The last [n] elements as a new list (a copy), all of them when the list is shorter; a negative [n] takes nothing, as `take` (Kotlin throws IllegalArgumentException). P-231. */
 public inline fun <T> List<T>.takeLast(n: Int): List<T> {
-    val start = if (n <= 0) size else if (n < size) size - n else 0
+    require(n>=0) { "Requested element count $n is less than zero." }
+    val start = if (n < size) size - n else 0
     val result = mutableListOf<T>()
     result.ensureCapacity(size - start)
     for (i in start until size) {
@@ -275,9 +256,9 @@ public inline fun <T> List<T>.takeLast(n: Int): List<T> {
     return result
 }
 
-/** The list without its last [n] elements, as a new list (a copy); a negative [n] drops nothing, as `drop` (Kotlin throws IllegalArgumentException). P-231. */
 public inline fun <T> List<T>.dropLast(n: Int): List<T> {
-    val end = if (n <= 0) size else if (n < size) size - n else 0
+    require(n>=0) { "Requested element count $n is less than zero." }
+    val end = if (n < size) size - n else 0
     val result = mutableListOf<T>()
     result.ensureCapacity(end)
     for (i in 0 until end) {
@@ -294,68 +275,6 @@ public inline fun <T> List<T>.dropLast(n: Int): List<T> {
  */
 @GoIntrinsic("\$0[\$1:\$2:\$2]")
 public fun <T> List<T>.subList(fromIndex: Int, toIndex: Int): List<T>
-
-/** `xs + element`: a new list; the element is appended after the elements of `xs`. */
-public inline operator fun <T> List<T>.plus(element: T): List<T> {
-    val result = mutableListOf<T>()
-    result.ensureCapacity(size + 1)
-    for (x in this) {
-        result.add(x)
-    }
-    result.add(element)
-    return result
-}
-
-/** `xs + ys` for a list: a new list with the elements of both. Kotlin's `plus(Iterable)` wins over `plus(element)` when the argument is a collection of `T`. */
-public inline operator fun <T> List<T>.plus(elements: List<T>): List<T> {
-    val result = mutableListOf<T>()
-    result.ensureCapacity(size + elements.size)
-    for (x in this) {
-        result.add(x)
-    }
-    for (x in elements) {
-        result.add(x)
-    }
-    return result
-}
-
-/** `xs + elements` for a class of the program that implements `Iterable` (a list and a set have forms of their own, so no wrapper is made for them): the elements follow in the order of their iterator. */
-public inline operator fun <T> List<T>.plus(elements: Iterable<T>): List<T> {
-    val result = mutableListOf<T>()
-    result.ensureCapacity(size)
-    for (x in this) {
-        result.add(x)
-    }
-    for (x in elements) {
-        result.add(x)
-    }
-    return result
-}
-
-/** `xs + array`: a new list with the elements of the array appended. */
-public inline operator fun <T> List<T>.plus(elements: Array<T>): List<T> {
-    val result = mutableListOf<T>()
-    result.ensureCapacity(size + elements.size)
-    for (x in this) {
-        result.add(x)
-    }
-    for (x in elements) {
-        result.add(x)
-    }
-    return result
-}
-
-/** `xs - ys`: a new list without the elements that are in [elements] (every occurrence, as Kotlin's `minus(Iterable)`). */
-public inline operator fun <T> List<T>.minus(elements: List<T>): List<T> {
-    val result = mutableListOf<T>()
-    result.ensureCapacity(size)
-    for (x in this) {
-        if (!elements.contains(x)) {
-            result.add(x)
-        }
-    }
-    return result
-}
 
 /** `set + element`: a new set with the element added. */
 public inline operator fun <T> Set<T>.plus(element: T): Set<T> {
@@ -391,31 +310,6 @@ public inline operator fun <T> Set<T>.plus(elements: List<T>): Set<T> {
     return result
 }
 
-/** `list - set`: a new list without the elements that are in [elements]. */
-public inline operator fun <T> List<T>.minus(elements: Set<T>): List<T> {
-    val result = mutableListOf<T>()
-    result.ensureCapacity(size)
-    for (x in this) {
-        if (!elements.contains(x)) {
-            result.add(x)
-        }
-    }
-    return result
-}
-
-/** `list + set`: a new list with the elements of the set after the elements of the list (the order of a set is not defined, D14). */
-public inline operator fun <T> List<T>.plus(elements: Set<T>): List<T> {
-    val result = mutableListOf<T>()
-    result.ensureCapacity(size + elements.size)
-    for (x in this) {
-        result.add(x)
-    }
-    for (x in elements) {
-        result.add(x)
-    }
-    return result
-}
-
 /** `set - element`: a new set without the element. */
 public inline operator fun <T> Set<T>.minus(element: T): Set<T> {
     val result = mutableSetOf<T>()
@@ -433,19 +327,6 @@ public inline operator fun <T> Set<T>.minus(elements: Set<T>): Set<T> {
     for (x in this) {
         if (!elements.contains(x)) {
             result.add(x)
-        }
-    }
-    return result
-}
-
-/** `xs - element`: a new list without the first element equal to [element] (`indexOf`: `slices.Index`, or `rt.ListIndexOf` for a data class element, P-176). */
-public inline operator fun <T> List<T>.minus(element: T): List<T> {
-    val index = indexOf(element)
-    val result = mutableListOf<T>()
-    result.ensureCapacity(size)
-    for (i in 0 until size) {
-        if (i != index) {
-            result.add(this[i])
         }
     }
     return result
@@ -573,7 +454,7 @@ public inline fun <A, B> List<Pair<A, B>>.unzip(): Pair<List<A>, List<B>> {
 }
 
 /** The entries of a map as pairs; the order is that of Go's map (random). */
-public inline fun <K, V> Map<K, V>.toList(): List<Pair<K, V>> {
+public inline fun <K, V> Map<out K, V>.toList(): List<Pair<K, V>> {
     val result = mutableListOf<Pair<K, V>>()
     for ((key, value) in this) {
         result.add(Pair(key, value))

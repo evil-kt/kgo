@@ -9,3 +9,9 @@ public annotation class Target(vararg val allowedTargets: AnnotationTarget)
 
 @Target(AnnotationTarget.ANNOTATION_CLASS)
 public annotation class Repeatable
+
+public enum class AnnotationRetention { SOURCE, BINARY, RUNTIME }
+@Target(AnnotationTarget.ANNOTATION_CLASS)
+public annotation class Retention(val value: AnnotationRetention = AnnotationRetention.RUNTIME)
+@Target(AnnotationTarget.ANNOTATION_CLASS)
+public annotation class MustBeDocumented

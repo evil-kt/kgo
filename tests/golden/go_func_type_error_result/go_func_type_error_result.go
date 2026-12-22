@@ -19,7 +19,7 @@ import (
 	"strings"
 	"testing/fstest"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_func_type_error_result.kt:30:1

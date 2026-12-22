@@ -1,0 +1,15 @@
+{
+  "Kotlin-Go-Reflection-Study": {
+    "metadata.patch": "0d0f8e0232cff1044dfa3242e5758ae6a506616c70e7b7a96f84a1a9071a3da2",
+    "evidence/linked-cases.log": "39cb364b3d888dc1995a17e34a42fb41c24caa7b63814f095c5a12403ec18457",
+    "evidence/allocations.log": "d5624747b9f121af04f6b16f292502aa882b2eb7f54a5d31552bbfc1c16e98b2",
+    "evidence/go1.26.5-k2.4.21/allocations.log": "a97b9326bf71459eacc0e2e40202e283ff57216c6cbf0b40a577ec67585fd5aa",
+    "evidence/go1.27.5-k2.5.0/results.json": "f7245ee3592c992f9cc8a61f9a21fb5c23f8ca07d1600f88125e47503a6c877e",
+    "evidence/go1.26.5-k2.4.21/results.json": "95dadbf3260969eca0eb3cca998018fc6cfbecf852d9a5e1202b91ae17029136"
+  },
+  "Kotlin-Go-Interop-0.4.0/reflection": {
+    "reflection.patch": "8b8331985cff63b453cbd37d85709d127888ad6df853f40b804720278af46899",
+    "run.txt": "e7957f95a813365b33018c2891adfe7e7dd4c616c689137144cb03b55cc01927",
+    "experiment.json": "8d27ea2027ce0c3c2781bd45a2c3644254b2b2009e37ffc6176dcc1b25bc0b0f"
+  }
+}

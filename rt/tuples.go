@@ -58,7 +58,7 @@ func (p *Pair[A, B]) Equals(other any) bool {
 		return true
 	}
 	first, second := o.parts()
-	return Equals(component(p.First), first) && Equals(component(p.Second), second)
+	return ObjectEquals(component(p.First), first) && ObjectEquals(component(p.Second), second)
 }
 
 // pairParts is a *Pair of any type arguments: its components as values of type any (P-195).
@@ -68,7 +68,7 @@ func (p *Pair[A, B]) parts() (any, any) { return component(p.First), component(p
 
 // HashCode is Kotlin's `31 * first.hashCode() + second.hashCode()`.
 func (p *Pair[A, B]) HashCode() int {
-	return HashCombine(HashAny(component(p.First)), HashAny(component(p.Second)))
+	return HashCombine(ObjectHash(component(p.First)), ObjectHash(component(p.Second)))
 }
 
 // String is the text of `toString()`: `(1, 2, 3)`.
@@ -86,7 +86,7 @@ func (t *Triple[A, B, C]) Equals(other any) bool {
 		return true
 	}
 	first, second, third := o.parts()
-	return Equals(component(t.First), first) && Equals(component(t.Second), second) && Equals(component(t.Third), third)
+	return ObjectEquals(component(t.First), first) && ObjectEquals(component(t.Second), second) && ObjectEquals(component(t.Third), third)
 }
 
 // tripleParts is a *Triple of any type arguments: its components as values of type any (P-195).
@@ -98,7 +98,7 @@ func (t *Triple[A, B, C]) parts() (any, any, any) {
 
 // HashCode is Kotlin's hash of a data class of three properties.
 func (t *Triple[A, B, C]) HashCode() int {
-	return HashCombine(HashCombine(HashAny(component(t.First)), HashAny(component(t.Second))), HashAny(component(t.Third)))
+	return HashCombine(HashCombine(ObjectHash(component(t.First)), ObjectHash(component(t.Second))), ObjectHash(component(t.Third)))
 }
 
 // HashAny is `x.hashCode()` of a value of type Any? that is a Kotlin primitive, a Pair or Triple, or a class with a HashCode method; null is 0. The box
@@ -166,7 +166,7 @@ func Widen[T any](v any) T {
 			// the value of a box: a Kotlin primitive or an enum, or a value class, also one over a list or a map (P-228); a class pointer (every element of a
 			// widened list of classes) pays only the kind test, as before (P-222)
 			e := t.Elem()
-			if k := e.Kind(); k != reflect.Struct && (isScalarKind(k) || isCollectionValueClass(e, k)) && e.Implements(reflect.TypeFor[T]()) {
+			if k := e.Kind(); (isScalarKind(k) || isCollectionValueClass(e, k)) && e.Implements(reflect.TypeFor[T]()) {
 				v = reflect.ValueOf(v).Elem().Interface()
 			}
 		case reflect.Struct:
@@ -183,16 +183,32 @@ func Widen[T any](v any) T {
 		p.Elem().Set(reflect.ValueOf(v))
 		return p.Interface().(T)
 	}
+	if _, ok := v.(deferredAccess); ok && reflect.TypeFor[T]() == reflect.TypeFor[DeferredRef[any]]() {
+		return any(ProjectDeferred[any](v)).(T)
+	}
+	if _, ok := v.(deferredAccess); ok && reflect.TypeFor[T]() == reflect.TypeFor[CompletableDeferredRef[any]]() {
+		return any(ProjectCompletableDeferred[any](v)).(T)
+	}
+	// The star-projected Kotlin Map.Entry is an interface. Its zero
+	// value has no dynamic Go type on which to call projectElements.
+	if item, ok := v.(erasedEntry); ok && reflect.TypeFor[T]() == reflect.TypeFor[ReadEntry[any, any]]() {
+		return any(CastReadEntry[any, any](item, false, false)).(T)
+	}
+	if projection, ok := any(zero).(interface{ projectElements(any) (any, bool) }); ok {
+		if widened, ok := projection.projectElements(v); ok {
+			return widened.(T)
+		}
+	}
 	return v.(T) // no conversion of Kotlin: the panic of the type assertion
 }
 
 // WidenPair is the Pair p as a Pair of the type arguments A2 and B2 that are wider than its own (S3-27, Q125): Kotlin's Pair<out A, out B> is
-// covariant, Go's generic types are not, so the tuple is copied (it is immutable: the copy is as good as the original).
+// covariant. A new Go carrier shares its source identity through TupleView.
 func WidenPair[A2, B2, A, B any](p *Pair[A, B]) *Pair[A2, B2] {
 	if p == nil {
 		return nil
 	}
-	return &Pair[A2, B2]{First: Widen[A2](p.First), Second: Widen[B2](p.Second)}
+	return TupleView(&Pair[A2, B2]{First: Widen[A2](p.First), Second: Widen[B2](p.Second)}, p)
 }
 
 // WidenTriple is WidenPair for Triple.
@@ -200,7 +216,7 @@ func WidenTriple[A2, B2, C2, A, B, C any](t *Triple[A, B, C]) *Triple[A2, B2, C2
 	if t == nil {
 		return nil
 	}
-	return &Triple[A2, B2, C2]{First: Widen[A2](t.First), Second: Widen[B2](t.Second), Third: Widen[C2](t.Third)}
+	return TupleView(&Triple[A2, B2, C2]{First: Widen[A2](t.First), Second: Widen[B2](t.Second), Third: Widen[C2](t.Third)}, t)
 }
 
 // IndexedValue is Kotlin's `IndexedValue<T>` (P-129, Q435): the element `xs.withIndex()` yields to `map { }` / `filter { }`. A struct value, like Entry.
@@ -221,4 +237,30 @@ func WithIndex[T any](xs []T) []IndexedValue[T] {
 		out[i] = IndexedValue[T]{Index: i, Value: x}
 	}
 	return out
+}
+
+// A nested projection in a sequence or collection has only the requested
+// destination type available here. Retain Kotlin's erased component values.
+func (*Pair[A, B]) projectElements(source any) (any, bool) {
+	pair, ok := source.(pairParts)
+	if !ok {
+		return nil, false
+	}
+	a, b := pair.parts()
+	return TupleView(&Pair[A, B]{Widen[A](a), Widen[B](b)}, source.(tupleObject)), true
+}
+func (*Triple[A, B, C]) projectElements(source any) (any, bool) {
+	triple, ok := source.(tripleParts)
+	if !ok {
+		return nil, false
+	}
+	a, b, c := triple.parts()
+	return TupleView(&Triple[A, B, C]{Widen[A](a), Widen[B](b), Widen[C](c)}, source.(tupleObject)), true
+}
+func (Entry[K, V]) projectElements(source any) (any, bool) {
+	parts, ok := source.(entryParts)
+	if !ok {
+		return nil, false
+	}
+	return ProjectEntry[K, V](parts), true
 }

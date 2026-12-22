@@ -8,21 +8,25 @@ import gokotlin.internal.GoIntrinsic
  * intrinsic, so a call on a value of a static primitive type stays the Go conversion of codegen.Operators.
  */
 public abstract class Number {
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NumberToByte(\$0)")
+    @Deprecated("Convert to Int before selecting a UTF-16 code unit",
+        ReplaceWith("this.toInt().toChar()"), level = DeprecationLevel.ERROR)
+    public open fun toChar(): Char = toInt().toChar()
+
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NumberToByte(\$0)")
     public abstract fun toByte(): Byte
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NumberToShort(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NumberToShort(\$0)")
     public abstract fun toShort(): Short
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NumberToInt(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NumberToInt(\$0)")
     public abstract fun toInt(): Int
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NumberToLong(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NumberToLong(\$0)")
     public abstract fun toLong(): Long
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NumberToFloat(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NumberToFloat(\$0)")
     public abstract fun toFloat(): Float
 
-    @GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.NumberToDouble(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NumberToDouble(\$0)")
     public abstract fun toDouble(): Double
 }

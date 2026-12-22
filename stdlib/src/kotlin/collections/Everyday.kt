@@ -2,19 +2,24 @@
 
 package kotlin.collections
 
+import kotlin.contracts.*
+
 import gokotlin.internal.GoIntrinsic
 
 // The everyday calls of a small program that the first stdlib passes missed (P-24 sweep): `isNotEmpty`, `toList` / `toMutableList` copies, `getOrNull`,
-// `takeWhile`, `filterIndexed`, `maxOf` / `minOf` with a selector, `sumOf` on a set. Inline loops, the copies one `append` (P-197); results are new, non-nil
+// `takeWhile`, `filterIndexed`, `maxOf` / `minOf` with a selector. Inline loops, the copies one `append` (P-197); results are new, non-nil
 // collections (ADR-0019).
 
 public inline fun <T> Collection<T>.isNotEmpty(): Boolean = size > 0
 
-public inline fun <K, V> Map<K, V>.isNotEmpty(): Boolean = size > 0
+public inline fun <K, V> Map<out K, V>.isNotEmpty(): Boolean = size > 0
 
 /** The collection, or the result of [defaultValue] when it is empty; `R` is a supertype of the receiver, as in Kotlin (P-79). */
 @Suppress("BOUNDS_NOT_ALLOWED_IF_BOUNDED_BY_TYPE_PARAMETER")
-public inline fun <C, R> C.ifEmpty(defaultValue: () -> R): R where C : Collection<*>, C : R = if (isEmpty()) defaultValue() else this
+public inline fun <C, R> C.ifEmpty(defaultValue: () -> R): R where C : Collection<*>, C : R {
+    contract { callsInPlace(defaultValue, InvocationKind.AT_MOST_ONCE) }
+    return if (isEmpty()) defaultValue() else this
+}
 
 /**
  * A copy of the list: a new slice with its own backing array, so a change of the copy is not seen by the receiver and the reverse (P-197). It is
@@ -203,33 +208,6 @@ public inline fun <T> List<T>.minOf(selector: (T) -> Double): Double {
     return best
 }
 
-@OverloadResolutionByLambdaReturnType
-public inline fun <T> Set<T>.sumOf(selector: (T) -> Int): Int {
-    var total = 0
-    for (element in this) {
-        total += selector(element)
-    }
-    return total
-}
-
-@OverloadResolutionByLambdaReturnType
-public inline fun <T> Set<T>.sumOf(selector: (T) -> Long): Long {
-    var total = 0L
-    for (element in this) {
-        total += selector(element)
-    }
-    return total
-}
-
-@OverloadResolutionByLambdaReturnType
-public inline fun <T> Set<T>.sumOf(selector: (T) -> Double): Double {
-    var total = 0.0
-    for (element in this) {
-        total += selector(element)
-    }
-    return total
-}
-
 // `Map.values` is a `Collection` (a Go slice): the calls a `List` has for it.
 
 /** A copy (`m.values.toList()`), as [List.toList] (P-197). */
@@ -237,12 +215,12 @@ public inline fun <T> Set<T>.sumOf(selector: (T) -> Double): Double {
 public fun <T> Collection<T>.toList(): List<T>
 
 /** Sorted copy; the receiver is not changed (`m.values.sorted()`). */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.SortedOrdered(\$0)", unorderedTarget = "`github.com/CaspianVahagn/gokotlin/rt`.Sorted(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.SortedOrdered(\$0)", unorderedTarget = "`github.com/evil-kt/kgo/rt`.Sorted(\$0)")
 public fun <T : Comparable<T>> Collection<T>.sorted(): List<T>
 
 /** NaN last, as Kotlin. */
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Sorted(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.Sorted(\$0)")
 public fun Collection<Double>.sorted(): List<Double>
 
-@GoIntrinsic("`github.com/CaspianVahagn/gokotlin/rt`.Sorted(\$0)")
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.Sorted(\$0)")
 public fun Collection<Float>.sorted(): List<Float>

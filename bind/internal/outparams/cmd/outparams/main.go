@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/bind/internal/load"
-	"github.com/CaspianVahagn/gokotlin/bind/internal/outparams"
-	"github.com/CaspianVahagn/gokotlin/bind/internal/walk"
+	"github.com/evil-kt/kgo/bind/internal/load"
+	"github.com/evil-kt/kgo/bind/internal/outparams"
+	"github.com/evil-kt/kgo/bind/internal/walk"
 )
 
 func main() {

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kotlin/Go internal reflection bindings v1",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "format": {"const": "kotlin-go.kmd.link"},
+    "major": {"const": 1},
+    "minor": {"const": 0},
+    "bridgeAbi": {"const": 1},
+    "fragment": {"type": "string", "maxLength": 64, "minLength": 1, "pattern": "^[0-9a-f]{64}$"},
+    "slots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {"declaration": {"$ref": "#/$defs/index"}, "access": {"enum": ["call", "get", "set"]}},
+        "required": ["declaration", "access"]
+      },
+      "maxItems": 65535,
+      "uniqueItems": true
+    }
+  },
+  "required": ["format", "major", "minor", "bridgeAbi", "fragment", "slots"],
+  "$defs": {"index": {"type": "integer", "minimum": 0, "maximum": 65534}}
+}

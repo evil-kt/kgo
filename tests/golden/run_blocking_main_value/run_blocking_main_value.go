@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line run_blocking_main_value.kt:5:1

@@ -43,10 +43,10 @@ func TestAs(t *testing.T) {
 		panic string
 	}{
 		{"int holds int", func() { _ = As[int](3, "kotlin.Int") }, ""},
-		{"int64 is not int", func() { _ = As[int](int64(3), "kotlin.Int") }, "ClassCastException: int64 cannot be cast to kotlin.Int"},
+		{"int64 is not int", func() { _ = As[int](int64(3), "kotlin.Int") }, "ClassCastException: kotlin.Long cannot be cast to kotlin.Int"},
 		{"string holds string", func() { _ = As[string]("kt", "kotlin.String") }, ""},
 		{"null", func() { _ = As[int](nil, "kotlin.Int") }, "NullPointerException: null cannot be cast to non-null type kotlin.Int"},
-		{"struct pointer mismatch", func() { _ = As[*castShape]("x", "castShape") }, "ClassCastException: string cannot be cast to castShape"},
+		{"struct pointer mismatch", func() { _ = As[*castShape]("x", "castShape") }, "ClassCastException: kotlin.String cannot be cast to castShape"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -154,7 +154,7 @@ func TestAsList(t *testing.T) {
 		{"nullable null", func() []int { return AsListOrNilCast[int](nil, "List") }, nil, ""},
 		{"nullable nil box", func() []int { return AsListOrNilCast[int]((*[]int)(nil), "List") }, nil, ""},
 		{"nullable box", func() []int { return AsListOrNilCast[int](box, "List") }, *box, ""},
-		{"nullable mismatch", func() []int { return AsListOrNilCast[int](3, "List") }, nil, "ClassCastException: int cannot be cast to List"},
+		{"nullable mismatch", func() []int { return AsListOrNilCast[int](3, "List") }, nil, "ClassCastException: kotlin.Int cannot be cast to List"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,7 +223,7 @@ func TestStructOrNil(t *testing.T) {
 		{"value", v, true, 1, ""},
 		{"pointer", p, true, 2, ""},
 		{"nil", nil, true, 0, ""},
-		{"other", "s", false, 0, "ClassCastException: string cannot be cast to structMsg"},
+		{"other", "s", false, 0, "ClassCastException: kotlin.String cannot be cast to structMsg"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

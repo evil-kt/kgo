@@ -51,11 +51,11 @@ class ForLoopsLowering : GoktLowering {
     }
 
     private companion object {
-        val MAPS = setOf("Map", "MutableMap")
-        val SETS = setOf("Set", "MutableSet")
-        val LISTS = setOf("List", "MutableList", "Collection", "MutableCollection")
+        val MAPS = setOf("Map", "MutableMap", "HashMap", "LinkedHashMap", "AbstractMap", "AbstractMutableMap")
+        val SETS = setOf("Set", "MutableSet", "HashSet", "LinkedHashSet", "AbstractSet", "AbstractMutableSet")
+        val LISTS = setOf("List", "ArrayList", "MutableList", "Collection", "MutableCollection")
         val CHANS = setOf("kotlin.Chan", "kotlin.RecvChan", "kotlin.RecvValChan")
-        val ARRAYS = setOf("kotlin.Array", "kotlin.BooleanArray", "kotlin.CharArray", "kotlin.ByteArray", "kotlin.ShortArray", "kotlin.IntArray", "kotlin.LongArray", "kotlin.FloatArray", "kotlin.DoubleArray")
+        val ARRAYS = setOf("kotlin.Array", "kotlin.BooleanArray", "kotlin.CharArray", "kotlin.ByteArray", "kotlin.ShortArray", "kotlin.IntArray", "kotlin.LongArray", "kotlin.FloatArray", "kotlin.DoubleArray", "kotlin.UByteArray", "kotlin.UShortArray", "kotlin.UIntArray", "kotlin.ULongArray")
     }
 
     /** `first` ... `last` walked by [step] (absolute value) upwards or downwards. [exclusive]: `last` itself is not visited (up only). */
@@ -114,16 +114,16 @@ class ForLoopsLowering : GoktLowering {
             val int = ctx.irBuiltIns.intType
             val at = expression
             val last = if (!prog.down && prog.exclusive) minusOne(prog.last) else prog.last
-            if (last == null) return IrConstImpl(at.startOffset, at.endOffset, int, IrConstKind.Int, 0)
+            if (last == null) return makeConst(at.startOffset, at.endOffset, int, IrConstKind.Int, 0)
             val f = prog.first
             val ok = (f.type.fq() == "kotlin.Int" || f.type.fq() == "kotlin.Long") && f.type.fq() == last.type.fq()
-            if (!ok) return IrConstImpl(at.startOffset, at.endOffset, int, IrConstKind.Int, 0)
+            if (!ok) return makeConst(at.startOffset, at.endOffset, int, IrConstKind.Int, 0)
             val a = (f as? IrConst)?.value as? Number
             val b = (last as? IrConst)?.value as? Number
             if (a != null && b != null) {
                 val s = prog.step
                 val n = if (!prog.down) (if (a.toLong() > b.toLong()) 0L else (b.toLong() - a.toLong()) / s + 1) else (if (a.toLong() < b.toLong()) 0L else (a.toLong() - b.toLong()) / s + 1)
-                return IrConstImpl(at.startOffset, at.endOffset, int, IrConstKind.Int, n.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                return makeConst(at.startOffset, at.endOffset, int, IrConstKind.Int, n.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             }
             val file = callee.parent as IrFile
             val long = f.type.fq() == "kotlin.Long"
@@ -132,7 +132,7 @@ class ForLoopsLowering : GoktLowering {
             call.arguments[0] = f
             call.arguments[1] = last
             val signed = if (prog.down) -prog.step else prog.step
-            call.arguments[2] = if (long) IrConstImpl(at.startOffset, at.endOffset, f.type, IrConstKind.Long, signed) else IrConstImpl(at.startOffset, at.endOffset, f.type, IrConstKind.Int, signed.toInt())
+            call.arguments[2] = if (long) makeConst(at.startOffset, at.endOffset, f.type, IrConstKind.Long, signed) else makeConst(at.startOffset, at.endOffset, f.type, IrConstKind.Int, signed.toInt())
             return call
         }
 
@@ -172,8 +172,20 @@ class ForLoopsLowering : GoktLowering {
             if (loopVar.origin == IrDeclarationOrigin.IR_TEMPORARY_VARIABLE) return rangeOver(block, owner, source, loop, body, goRange)
             if (loopVar.origin != IrDeclarationOrigin.FOR_LOOP_VARIABLE) return null
 
-            val prog = if (goRange == null) progression(source) else null
-            if (prog == null) return rangeOver(block, owner, source, loop, body, goRange)
+            // Mixed integer bounds are widened by the typed progression
+            // constructor. The loop induction fast path assumes equal widths.
+            val prog = if (goRange == null) progression(source)?.takeIf { candidate ->
+                candidate.first.type.fq()==loopVar.type.fq() && candidate.last.type.fq()==loopVar.type.fq()
+            } else null
+            if (prog == null) {
+                // A stored range or a runtime step uses the progression iterator.
+                if (source.type.fq()?.startsWith("kotlin.ranges.") == true) return null
+                return rangeOver(block, owner, source, loop, body, goRange)
+            }
+            // A non-unit step may cross the end without ever equalling
+            // it. The typed progression computes the last reachable value
+            // using unsigned differences, including Long.MIN..Long.MAX.
+            if (ctx.typedReferences && prog.step != 1L) return null
             val stmts = ArrayList<IrStatement>()
             // evaluation order: first, then last. A bound that must not be re-evaluated per iteration goes to a temporary.
             var first = prog.first
@@ -191,7 +203,12 @@ class ForLoopsLowering : GoktLowering {
             }
             val op = if (prog.down) Cmp.GE else if (prog.exclusive) Cmp.LT else Cmp.LE
             // Q44: a constant end so close to the limit of its type that `i += step` could wrap makes the loop guarded (see GoktOrigins.RANGE_FOR_GUARDED)
-            val guardLast = overflowGuard(prog, last, loopVar)
+            val guardLast = if (ctx.typedReferences && !prog.exclusive && last !is IrConst) {
+                // A dynamic inclusive bound can be MAX_VALUE (or MIN_VALUE
+                // when descending). Test the old value in the loop post
+                // clause so a continue takes the same guarded path.
+                (if (prog.down) Cmp.GT else Cmp.LT) to last.deepCopyWithSymbols()
+            } else overflowGuard(prog, last, loopVar)
             if (guardLast != null && !kit.isStable(first) && stmts.none { (it as? IrVariable)?.initializer === first }) {
                 val t = kit.temp(owner, first)
                 stmts += t
@@ -203,7 +220,7 @@ class ForLoopsLowering : GoktLowering {
             loopVar.initializer = first
             loopVar.isVar = true
             val signed = if (prog.down) -prog.step else prog.step
-            val stepConst = IrConstImpl(loop.startOffset, loop.endOffset, ctx.irBuiltIns.intType, IrConstKind.Int, signed.toInt().also { check(it.toLong() == signed) })
+            val stepConst = makeConst(loop.startOffset, loop.endOffset, ctx.irBuiltIns.intType, IrConstKind.Int, signed.toInt().also { check(it.toLong() == signed) })
             val step = IrSetValueImpl(loop.startOffset, loop.endOffset, ctx.irBuiltIns.unitType, loopVar.symbol, stepConst, GoktOrigins.RANGE_STEP)
             // the test of the next element, made before the step (`i <= max - step`): the one that cannot wrap
             // (carried as an assignment to the induction variable, which the expression lowering keeps; IrToGo reads the value as the test)
@@ -234,20 +251,21 @@ class ForLoopsLowering : GoktLowering {
             val c = last as? IrConst ?: return null
             val v: Long = when (val x = c.value) { is Long -> x; is Int -> x.toLong(); is Short -> x.toLong(); is Byte -> x.toLong(); else -> return null }
             val (min, max) = when (c.kind) {
-                IrConstKind.Long, IrConstKind.Int -> Long.MIN_VALUE to Long.MAX_VALUE
+                IrConstKind.Long -> Long.MIN_VALUE to Long.MAX_VALUE
+                IrConstKind.Int -> if (ctx.typedReferences) Int.MIN_VALUE.toLong() to Int.MAX_VALUE.toLong()
+                    else Long.MIN_VALUE to Long.MAX_VALUE
                 IrConstKind.Short -> Short.MIN_VALUE.toLong() to Short.MAX_VALUE.toLong()
                 IrConstKind.Byte -> Byte.MIN_VALUE.toLong() to Byte.MAX_VALUE.toLong()
                 else -> return null
             }
-            // an Int is 64 bit in Go, its constants are 32 bit values: never near the limit
             val s = prog.step
             val risky = if (prog.down) v < min + s else if (prog.exclusive) s > 1 && v > max - s + 1 else v > max - s
             if (!risky) return null
             fun like(n: Long): IrExpression? = when (val x = c.value) {
-                is Long -> IrConstImpl(c.startOffset, c.endOffset, c.type, IrConstKind.Long, n)
-                is Int -> IrConstImpl(c.startOffset, c.endOffset, c.type, IrConstKind.Int, n.toInt())
-                is Short -> IrConstImpl(c.startOffset, c.endOffset, c.type, IrConstKind.Short, n.toShort())
-                is Byte -> IrConstImpl(c.startOffset, c.endOffset, c.type, IrConstKind.Byte, n.toByte())
+                is Long -> makeConst(c.startOffset, c.endOffset, c.type, IrConstKind.Long, n)
+                is Int -> makeConst(c.startOffset, c.endOffset, c.type, IrConstKind.Int, n.toInt())
+                is Short -> makeConst(c.startOffset, c.endOffset, c.type, IrConstKind.Short, n.toShort())
+                is Byte -> makeConst(c.startOffset, c.endOffset, c.type, IrConstKind.Byte, n.toByte())
                 else -> null
             }
             return when {
@@ -265,13 +283,14 @@ class ForLoopsLowering : GoktLowering {
          */
         private fun unsignedGuard(prog: Prog, last: IrExpression, loopVar: IrVariable): Pair<Cmp, IrExpression>? {
             val c = last as? IrConst
-            val max = java.math.BigInteger.TWO.pow(64) - java.math.BigInteger.ONE
+            val width = if (ctx.typedReferences && loopVar.type.fq()=="kotlin.UInt") 32 else 64
+            val max = java.math.BigInteger.TWO.pow(width) - java.math.BigInteger.ONE
             val s = java.math.BigInteger.valueOf(prog.step)
             val v: java.math.BigInteger? = (c?.value as? Number)?.let { java.math.BigInteger(gokotlin.backend.codegen.Operators.unsignedText(it)) }
             fun like(n: java.math.BigInteger): IrExpression? = c?.let {
                 when (it.value) {
-                    is Int -> IrConstImpl(it.startOffset, it.endOffset, it.type, IrConstKind.Int, n.toInt())
-                    is Long -> IrConstImpl(it.startOffset, it.endOffset, it.type, IrConstKind.Long, n.toLong())
+                    is Int -> makeConst(it.startOffset, it.endOffset, it.type, IrConstKind.Int, n.toInt())
+                    is Long -> makeConst(it.startOffset, it.endOffset, it.type, IrConstKind.Long, n.toLong())
                     else -> null
                 }
             }
@@ -327,12 +346,7 @@ class ForLoopsLowering : GoktLowering {
                     origin = GoktOrigins.RANGE_PAIR
                     loopVars = listOf(blank(0), blank(1))
                 }
-                // P-06: `for ((i, x) in seq.withIndex())` ranges over the Go iter.Seq2 of `rt.SeqIndexed(seq)`, the call stays as the loop's source
-                call != null && call.symbol.owner.name.asString() == "withIndex" && call.arguments.size == 1 && (call.symbol.owner.parent as? IrPackageFragment)?.packageFqName?.asString() == "kotlin.sequences" -> {
-                    if (!destructured) { report(block, "for loop over withIndex() without destructuring (an IndexedValue object does not exist; write `for ((i, x) in seq.withIndex())`)"); return null }
-                    origin = GoktOrigins.RANGE_PAIR
-                    loopVars = listOf(blank(0), blank(1))
-                }
+                // seq.withIndex() is an ordinary lazy Sequence<IndexedValue<T>>.
                 call != null && isMapPart(call, "<get-keys>") -> {
                     if (destructured) return notSupported(block, source)
                     coll = call.arguments[0]!!
@@ -346,12 +360,19 @@ class ForLoopsLowering : GoktLowering {
                     loopVars = listOf(first)
                 }
                 goRange == GoStub.RangeKind.MAP || srcType != null && srcType.startsWith("kotlin.collections.") && srcType.removePrefix("kotlin.collections.") in MAPS -> {
-                    if (!destructured) { report(block, "for loop over a map entry object (an Entry does not exist at run time; write `for ((k, v) in map)`, S2-08)"); return null }
-                    origin = GoktOrigins.RANGE_PAIR
-                    loopVars = listOf(blank(0), blank(1))
+                    if (destructured) {
+                        origin = GoktOrigins.RANGE_PAIR
+                        loopVars = listOf(blank(0), blank(1))
+                    } else if (ctx.typedReferences && goRange != GoStub.RangeKind.MAP) {
+                        origin = GoktOrigins.RANGE_ENTRY
+                        loopVars = listOf(first)
+                    } else {
+                        report(block, "for loop over a native map entry object (destructure the key and value)")
+                        return null
+                    }
                 }
                 // `for (x in seq)` over a Sequence (P-06): `for x := range seq`, the loop variable is the key of the Go range
-                srcType == "kotlin.sequences.Sequence" -> {
+                srcType == "kotlin.sequences.Sequence" || srcType == gokotlin.backend.TypeMapper.CODE_POINT_SEQUENCE -> {
                     origin = GoktOrigins.RANGE_KEY
                     loopVars = listOf(first)
                     if (destructured) { rest = body.statements.drop(1); elementTemp = true }
@@ -369,7 +390,8 @@ class ForLoopsLowering : GoktLowering {
                     loopVars = listOf(first)
                     if (destructured) { rest = body.statements.drop(1); elementTemp = true }
                 }
-                goRange == GoStub.RangeKind.SLICE || srcType != null && (srcType.startsWith("kotlin.collections.") && srcType.removePrefix("kotlin.collections.") in LISTS || srcType in ARRAYS || srcType == "kotlin.String" || srcType == "kotlin.enums.EnumEntries") -> {
+                srcType == gokotlin.backend.TypeMapper.GO_SLICE ||
+                    goRange == GoStub.RangeKind.SLICE || srcType != null && (srcType.startsWith("kotlin.collections.") && srcType.removePrefix("kotlin.collections.") in LISTS || srcType in ARRAYS || srcType == "kotlin.String" || srcType == "kotlin.CharSequence" || ctx.typedReferences && srcType == "kotlin.text.StringBuilder" || srcType == "kotlin.enums.EnumEntries") -> {
                     origin = GoktOrigins.RANGE_VALUE
                     loopVars = listOf(first)
                     if (destructured) { rest = body.statements.drop(1); elementTemp = true }
@@ -414,7 +436,10 @@ class ForLoopsLowering : GoktLowering {
         private fun isIteratorLoop(source: IrExpression): Boolean {
             val fq = (source.type.classOrNull?.owner ?: return false).kotlinFqName.asString()
             // an `Iterable` value is the rt interface (Q124): the loop calls its iterator(); `withIndex()` is read apart (its result is a pair walk)
-            if (fq == "kotlin.collections.Iterable" || fq == "kotlin.collections.MutableIterable") return !(source is IrCall && source.symbol.owner.name.asString() == "withIndex")
+            if (ctx.typedReferences && (gokotlin.backend.TypeMapper.isIterator(source.type) ||
+                    fq in setOf("kotlin.collections.MutableIterator","kotlin.collections.ListIterator","kotlin.collections.MutableListIterator"))) return true
+            if (gokotlin.backend.TypeMapper.isAbstractCollection(source.type) || fq == "kotlin.collections.ArrayDeque" || fq.startsWith("kotlin.text.unicode.CodePoint")) return true
+            if (fq == "kotlin.collections.Iterable" || fq == "kotlin.collections.MutableIterable") return ctx.typedReferences || !(source is IrCall && source.symbol.owner.name.asString() == "withIndex")
             return !fq.startsWith("kotlin.")
         }
 
@@ -473,14 +498,14 @@ class ForLoopsLowering : GoktLowering {
                     val inner = progression(args[0]!!) ?: return null
                     val s = (args[1] as? IrConst)?.value
                     val n = (s as? Number)?.toLong()
-                    if (n == null) { report(e, "non-constant step in a for loop (only constant steps are supported; the run-time check for step <= 0 arrives with S4)"); return null }
-                    if (n <= 0) { report(e, "step must be positive, got $n"); return null }
-                    if (inner.step != 1L) { report(e, "step applied to a progression that already has a step"); return null }
+                    if (n == null) return null
+                    if (n <= 0) return null
+                    if (inner.step != 1L) return null
                     return Prog(inner.first, inner.last, inner.down, inner.exclusive, n, e)
                 }
                 isRangesFunction(e, "reversed") && args.size == 1 -> {
                     val inner = progression(args[0]!!) ?: return null
-                    if (inner.step != 1L) { report(e, "reversed() of a stepped progression (its first element is not the last bound)"); return null }
+                    if (inner.step != 1L) return null
                     return if (inner.down) Prog(inner.last, inner.first, down = false, exclusive = false, step = 1, at = e)
                     else Prog(if (inner.exclusive) minusOne(inner.last) ?: return null else inner.last, inner.first, down = true, exclusive = false, step = 1, at = e)
                 }
@@ -497,7 +522,7 @@ class ForLoopsLowering : GoktLowering {
             val size = cls.properties.firstOrNull { it.name.asString() == "size" }?.getter ?: return null
             val last = IrCallImpl(call.startOffset, call.endOffset, ctx.irBuiltIns.intType, size.symbol, 0, IrStatementOrigin.GET_PROPERTY, null)
             last.arguments[0] = recv
-            val zero = IrConstImpl(call.startOffset, call.endOffset, ctx.irBuiltIns.intType, IrConstKind.Int, 0)
+            val zero = makeConst(call.startOffset, call.endOffset, ctx.irBuiltIns.intType, IrConstKind.Int, 0)
             return Prog(zero, last, down = false, exclusive = true, step = 1, at = call)
         }
 
@@ -509,22 +534,22 @@ class ForLoopsLowering : GoktLowering {
                 val n = (c?.value as? Number)?.let { java.math.BigInteger(gokotlin.backend.codegen.Operators.unsignedText(it)) } ?: return null
                 if (n.signum() == 0) return null
                 return when (c.value) {
-                    is Int -> IrConstImpl(e.startOffset, e.endOffset, e.type, IrConstKind.Int, (n - java.math.BigInteger.ONE).toInt())
-                    is Long -> IrConstImpl(e.startOffset, e.endOffset, e.type, IrConstKind.Long, (n - java.math.BigInteger.ONE).toLong())
+                    is Int -> makeConst(e.startOffset, e.endOffset, e.type, IrConstKind.Int, (n - java.math.BigInteger.ONE).toInt())
+                    is Long -> makeConst(e.startOffset, e.endOffset, e.type, IrConstKind.Long, (n - java.math.BigInteger.ONE).toLong())
                     else -> null
                 }
             }
             when (val v = c?.value) {
-                is Int -> if (v != Int.MIN_VALUE) return IrConstImpl(e.startOffset, e.endOffset, e.type, IrConstKind.Int, v - 1)
-                is Long -> if (v != Long.MIN_VALUE) return IrConstImpl(e.startOffset, e.endOffset, e.type, IrConstKind.Long, v - 1)
+                is Int -> if (v != Int.MIN_VALUE) return makeConst(e.startOffset, e.endOffset, e.type, IrConstKind.Int, v - 1)
+                is Long -> if (v != Long.MIN_VALUE) return makeConst(e.startOffset, e.endOffset, e.type, IrConstKind.Long, v - 1)
             }
             val cls = e.type.classOrNull?.owner ?: return null
             val minus = cls.functions.firstOrNull { f ->
                 f.name.asString() == "minus" && f.parameters.size == 2 &&
                     f.parameters[1].type.fq() == (if (cls.name.asString() == "Char") "kotlin.Int" else e.type.fq())
             } ?: return null
-            val one: IrExpression = if (cls.name.asString() == "Long") IrConstImpl(e.startOffset, e.endOffset, e.type, IrConstKind.Long, 1L)
-            else IrConstImpl(e.startOffset, e.endOffset, ctx.irBuiltIns.intType, IrConstKind.Int, 1)
+            val one: IrExpression = if (cls.name.asString() == "Long") makeConst(e.startOffset, e.endOffset, e.type, IrConstKind.Long, 1L)
+            else makeConst(e.startOffset, e.endOffset, ctx.irBuiltIns.intType, IrConstKind.Int, 1)
             val call = IrCallImpl(e.startOffset, e.endOffset, minus.returnType, minus.symbol, 0, IrStatementOrigin.MINUS, null)
             call.arguments[0] = e
             call.arguments[1] = one

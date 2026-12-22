@@ -11,13 +11,17 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/bind/internal/model"
+	"github.com/evil-kt/kgo/bind/internal/model"
 	"golang.org/x/tools/go/packages"
 )
 
 // Package builds the schema-v1 description of the exported API of pkg.
 func Package(pkg *packages.Package) *model.Package {
-	w := &walker{pkg: pkg.Types, docs: collectDocs(pkg)}
+	return packageAPI(pkg, nil)
+}
+
+func packageAPI(pkg *packages.Package, graph *signatureGraph) *model.Package {
+	w := &walker{pkg: pkg.Types, docs: collectDocs(pkg), graph: graph}
 	w.uses = constUses(pkg)
 	out := &model.Package{
 		SchemaVersion: model.SchemaVersion,
@@ -59,8 +63,9 @@ func Package(pkg *packages.Package) *model.Package {
 }
 
 type walker struct {
-	pkg  *types.Package
-	docs map[string]string
+	graph *signatureGraph
+	pkg   *types.Package
+	docs  map[string]string
 	// uses: the type that the declaring package gives an untyped integer constant where it
 	// uses it (P-131, Q429); a constant whose uses disagree has no entry.
 	uses map[*types.Const]types.Type
@@ -303,7 +308,11 @@ func (w *walker) ref(t types.Type) model.TypeRef {
 	case *types.Signature:
 		return model.TypeRef{Kind: "func", Variadic: t.Variadic(), Params: w.params(t.Params()), Results: w.params(t.Results())}
 	case *types.Interface:
-		return w.iface(t, true)
+		ref := w.iface(t, true)
+		if w.graph != nil {
+			ref.Projection = w.graph.interfaceName(t, ref)
+		}
+		return ref
 	case *types.Struct:
 		return model.TypeRef{Kind: "struct", Fields: w.fields(t)}
 	case *types.TypeParam:
@@ -331,6 +340,9 @@ func conventional(path string) string {
 var majorVersion = regexp.MustCompile(`^v[0-9]+$`)
 
 func (w *walker) namedRef(o *types.TypeName, args *types.TypeList) model.TypeRef {
+	if w.graph != nil {
+		w.graph.reference(o)
+	}
 	r := model.TypeRef{Kind: "named", Name: o.Name()}
 	if o.Pkg() != nil {
 		r.Pkg = o.Pkg().Path()

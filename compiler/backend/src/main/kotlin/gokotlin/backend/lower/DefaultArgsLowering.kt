@@ -19,6 +19,17 @@ import org.jetbrains.kotlin.ir.expressions.*
 import org.jetbrains.kotlin.ir.expressions.impl.IrBlockImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrGetValueImpl
 import org.jetbrains.kotlin.ir.symbols.IrValueSymbol
+import org.jetbrains.kotlin.ir.declarations.IrTypeParametersContainer
+import org.jetbrains.kotlin.ir.declarations.IrClass
+import org.jetbrains.kotlin.ir.declarations.IrConstructor
+import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
+import org.jetbrains.kotlin.ir.types.IrType
+import org.jetbrains.kotlin.ir.types.IrSimpleType
+import org.jetbrains.kotlin.ir.types.defaultType
+import org.jetbrains.kotlin.ir.types.AbstractIrTypeSubstitutor
+import org.jetbrains.kotlin.ir.util.remapTypes
+import org.jetbrains.kotlin.ir.util.substitute
+import org.jetbrains.kotlin.ir.util.TypeRemapper
 import org.jetbrains.kotlin.ir.util.deepCopyWithSymbols
 import org.jetbrains.kotlin.ir.visitors.IrElementTransformerVoid
 import org.jetbrains.kotlin.ir.visitors.IrVisitorVoid
@@ -50,6 +61,11 @@ class DefaultArgsLowering : GoktLowering {
         val helpers = DefaultArgHelpers(ctx)
         for (file in module.files) file.transformChildrenVoid(Rewriter(file, ctx, helpers, file))
         helpers.place()
+        // The first ReturnableBlocks pass only visits bodies. An inline
+        // expression in a default argument is moved into the caller by
+        // this phase, possibly from a generic class constructor. Retarget
+        // those returns before they can escape into the caller's body.
+        if (ctx.typedReferences) ReturnableBlocks().lower(module,ctx)
     }
 
     private class Rewriter(private val file: IrFile, private val ctx: GoktContext, private val helpers: DefaultArgHelpers, start: IrDeclarationParent) : IrElementTransformerVoid() {
@@ -84,11 +100,24 @@ class DefaultArgsLowering : GoktLowering {
         }
 
         private fun fill(call: IrFunctionAccessExpression): IrExpression {
-            val callee = call.symbol.owner
-            val params = callee.parameters
-            if (call.arguments.size != params.size) return call
-            val missing = params.indices.filter { call.arguments[it] == null && params[it].defaultValue != null }
-            if (missing.isEmpty()) return call
+            val target = call.symbol.owner
+            if (call.arguments.size != target.parameters.size || call.arguments.none { it == null }) return call
+            // K2 fake overrides (including a companion inheriting a library
+            // class) carry the call target but not the base default bodies.
+            // Substitute receiver and ordinary parameters by slot, retaining
+            // virtual dispatch to the actual override.
+            val seen=HashSet<IrFunction>()
+            fun owner(fn: IrFunction): IrFunction? {
+                if (!seen.add(fn) || fn.parameters.size != call.arguments.size) return null
+                if (fn.parameters.indices.any { call.arguments[it]==null && fn.parameters[it].defaultValue!=null }) return fn
+                if (fn is IrSimpleFunction) for (parent in fn.overriddenSymbols) {
+                    if (parent.isBound) owner(parent.owner)?.let { return it }
+                }
+                return null
+            }
+            val callee=owner(target) ?: return call
+            val params=callee.parameters
+            val missing=params.indices.filter { call.arguments[it] == null && params[it].defaultValue != null }
             if (depth >= MAX_DEPTH) {
                 report(call, "default arguments of ${callee.name} nest too deeply (a default that calls its own function?)")
                 return call
@@ -97,7 +126,29 @@ class DefaultArgsLowering : GoktLowering {
             try { return fillMissing(call, callee, missing) } finally { depth-- }
         }
 
+        // Default expressions are copied out of the declaration's scope.
+        // Substitute both constructor parameters and a generic dispatch
+        // receiver before emitting types inside e.g. mutableListOf<V>().
+        private fun defaultTypes(call: IrFunctionAccessExpression, callee: IrFunction): Map<IrTypeParameterSymbol, IrType> {
+            if (!ctx.typedReferences) return emptyMap()
+            val owner = callee.parent as? IrClass
+            val parameters = if (callee is IrConstructor && owner != null)
+                owner.typeParameters + callee.typeParameters else callee.typeParameters
+            if (parameters.isEmpty() && owner?.typeParameters.isNullOrEmpty()) return emptyMap()
+            val result = mutableMapOf<IrTypeParameterSymbol, IrType>()
+            for ((i, p) in parameters.withIndex()) {
+                call.typeArguments.getOrNull(i)?.let { result[p.symbol] = it }
+            }
+            if (callee !is IrConstructor && owner != null && owner.typeParameters.isNotEmpty()) {
+                val receiver = callee.dispatchReceiverParameter?.let { call.arguments.getOrNull(it.indexInParameters)?.type as? IrSimpleType }
+                val map = receiver?.let { AbstractIrTypeSubstitutor.forSuperClass(owner.symbol, it) }
+                if (map != null) for (p in owner.typeParameters) result[p.symbol] = map.substitute(p.defaultType)
+            }
+            return result
+        }
+
         private fun fillMissing(call: IrFunctionAccessExpression, callee: IrFunction, missing: List<Int>): IrExpression {
+            val types = defaultTypes(call,callee)
             val params = callee.parameters
             val index = HashMap<IrValueSymbol, Int>()
             params.forEachIndexed { i, p -> index[p.symbol] = i }
@@ -113,6 +164,11 @@ class DefaultArgsLowering : GoktLowering {
                     continue
                 }
                 val copy = default.deepCopyWithSymbols(parent)
+                if (types.isNotEmpty()) copy.remapTypes(object : TypeRemapper {
+                    override fun enterScope(irTypeParametersContainer: IrTypeParametersContainer) {}
+                    override fun leaveScope() {}
+                    override fun remapType(type: IrType) = type.substitute(types)
+                })
                 setOffsets(copy, call.startOffset, call.endOffset)
                 copies[i] = copy
             }

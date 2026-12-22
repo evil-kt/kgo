@@ -170,7 +170,7 @@ class MutableLists(files: List<IrFile>) {
 
         override fun visitWhileLoop(loop: IrWhileLoop) {
             val c = loop.condition
-            val range = loop.origin == GoktOrigins.RANGE_VALUE || loop.origin == GoktOrigins.RANGE_KEY || loop.origin == GoktOrigins.RANGE_PAIR
+            val range = loop.origin == GoktOrigins.RANGE_VALUE || loop.origin == GoktOrigins.RANGE_KEY || loop.origin == GoktOrigins.RANGE_ENTRY || loop.origin == GoktOrigins.RANGE_PAIR
             if (c is IrGetValue && range) borrowed += c
             // P-259: the variables of a range loop (`for (b in out)` over a `List<MutableList<T>>`, the values of a `Map<K, MutableList<T>>`) are the boxes (`*[]T`) that
             // the collection holds, never a fresh list: an `add` through them changes the element

@@ -47,6 +47,26 @@ func BytesValues[K comparable](m map[K][]int8) map[K][]byte {
 	return out
 }
 
+// ByteArray uses Go's []byte when erased for interop. Keep the unsigned
+// Kotlin value class distinguishable while it is stored in Any.
+type boxedUBytes []uint8
+
+func BoxUBytes(data []uint8) any {
+	if data == nil {
+		return nil
+	}
+	return boxedUBytes(data)
+}
+func UnboxUBytes(v any) any {
+	if x, ok := v.(boxedUBytes); ok {
+		return []uint8(x)
+	}
+	if x, ok := v.([]byte); ok {
+		return Int8s(x)
+	}
+	return v
+}
+
 // Unbytes is the operand of a type test or cast to ByteArray (`a is ByteArray`, `a as ByteArray`, a `when` branch `is ByteArray`, P-235): a Go `[]byte`
 // that an `Any` holds (a ByteArray given to Go, or what Go put there: `rows.Scan` into an `Any?`, a value of a `map[string]any`) is the `[]int8` view that
 // Kotlin reads; any other value as it is.
@@ -62,6 +82,12 @@ func Unbytes(x any) any {
 // view succeeds with the `[]int8` view, as it does on the JVM. The fallback costs nothing where the assertion succeeds.
 func assert[T any](x any) (T, bool) {
 	v, ok := x.(T)
+	if !ok {
+		if unsigned, special := x.(boxedUBytes); special {
+			value, yes := any([]uint8(unsigned)).(T)
+			return value, yes
+		}
+	}
 	if !ok {
 		if b, isBytes := x.([]byte); isBytes {
 			v, ok = any(Int8s(b)).(T)

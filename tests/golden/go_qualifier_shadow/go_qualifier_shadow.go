@@ -7,7 +7,7 @@ import (
 	"html"
 	"path"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_qualifier_shadow.kt:5:1

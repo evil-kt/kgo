@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line sync_withlock_readable.kt:6:1

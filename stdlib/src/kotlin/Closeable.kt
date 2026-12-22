@@ -1,4 +1,7 @@
+@file:Suppress("NON_MEMBER_FUNCTION_NO_BODY")
 package kotlin
+
+import kotlin.contracts.*
 
 /**
  * `AutoCloseable` and `Closeable` (S4-04): interfaces that a class of the program implements, and [use], written as Kotlin's own: the body
@@ -15,7 +18,8 @@ public interface Closeable : AutoCloseable {
 }
 
 /** Calls [block] with this resource and closes the resource afterwards, also when [block] throws; the result of [block] is returned. */
-public inline fun <T : Closeable?, R> T.use(block: (T) -> R): R {
+public inline fun <T : AutoCloseable?, R> T.use(block: (T) -> R): R {
+    contract { callsInPlace(block, InvocationKind.EXACTLY_ONCE) }
     var primary: Throwable? = null
     try {
         return block(this)
@@ -36,3 +40,7 @@ public inline fun <T : Closeable?, R> T.use(block: (T) -> R): R {
         }
     }
 }
+
+
+@gokotlin.internal.GoIntrinsic("`github.com/evil-kt/kgo/rt`.CloseAction(\$0)")
+public fun AutoCloseable(closeAction:()->Unit): AutoCloseable

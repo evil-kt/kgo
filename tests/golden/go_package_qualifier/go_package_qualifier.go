@@ -12,7 +12,7 @@ import (
 	"math/rand"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line go_package_qualifier.kt:14:1

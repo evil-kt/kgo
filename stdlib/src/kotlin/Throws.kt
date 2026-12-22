@@ -3,12 +3,15 @@ package kotlin
 import kotlin.reflect.KClass
 
 /**
- * Export to Go (P-39, ADR-0030 #5): a Go consumer calls a `@Throws` function as `v, err := ParseUser(s)`. The exported Go name is the wrapper `func ParseUser(s string) (int, error)`
- * (a `Unit` function returns just `error`); it runs the unexported panicking body `parseUser` under `rt.Try` and returns the exception itself as the `error`. Kotlin code of the same
- * Go package calls the body, Kotlin code of another package calls the wrapper and throws the same exception again. [exceptionClasses] is documentation only.
+ * Expose a Kotlin failure as the final error result of a Go entry point.
+ * A function returning Unit has just the error result. Kotlin callers
+ * still receive the original throwable. [exceptionClasses] documents the
+ * expected failures and does not filter what the wrapper catches.
  *
- * Allowed on a public top-level function and on a public method of a final class; not on a member of an interface or an open / abstract class, not on an override, a generic or
- * `suspend` function: those are compile errors. A function without `@Throws` keeps panicking with its exception.
+ * The mixed compiler supports ordinary and suspending top-level exports,
+ * including generics, and non-overriding methods of final classes. A Go
+ * caller supplies context.Context for a suspending entry. Private Kotlin
+ * declarations can use this annotation without creating a Go wrapper.
  */
 @Target(AnnotationTarget.FUNCTION)
 public annotation class Throws(vararg val exceptionClasses: KClass<out Throwable>)

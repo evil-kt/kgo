@@ -9,7 +9,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line slog_dsl.kt:18:1

@@ -1,0 +1,296 @@
+{
+  "format": "kotlin-go.kmd",
+  "major": 1,
+  "minor": 0,
+  "requires": [],
+  "module": "reflect.example/lib",
+  "package": ["demo", "people"],
+  "goPackage": "reflect.example/lib/models",
+  "unit": "People.kt",
+  "types": [
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Annotation"]}},
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["String"]}},
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Int"]}},
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Label"]}
+    },
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Any"]}},
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Named"]}
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Member"]}
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["String"]},
+      "nullable": true
+    },
+    {"kind": "class", "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Unit"]}},
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin", "collections"], "path": ["List"]},
+      "args": [7]
+    },
+    {"kind": "parameter", "depth": 1, "index": 0},
+    {
+      "kind": "class",
+      "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Box"]},
+      "args": [10]
+    },
+    {
+      "kind": "class",
+      "classifier": {"module": "@kotlin", "package": ["kotlin"], "path": ["Any"]},
+      "nullable": true
+    },
+    {"kind": "parameter", "depth": 0, "index": 0}
+  ],
+  "declarations": [
+    {"kind": "annotation", "name": "Label", "visibility": "public", "modality": "open", "supers": [0]},
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["Label"],
+      "primary": true,
+      "parameters": [
+        {"role": "value", "type": 1, "name": "name"},
+        {"role": "value", "type": 2, "name": "scale", "optional": true}
+      ],
+      "type": 3
+    },
+    {
+      "kind": "property",
+      "name": "name",
+      "visibility": "public",
+      "owner": ["Label"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 3}],
+      "type": 1
+    },
+    {
+      "kind": "property",
+      "name": "scale",
+      "visibility": "public",
+      "owner": ["Label"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 3}],
+      "type": 2
+    },
+    {"kind": "interface", "name": "Named", "visibility": "public", "modality": "abstract", "supers": [4]},
+    {
+      "kind": "function",
+      "name": "display",
+      "visibility": "public",
+      "owner": ["Named"],
+      "modality": "abstract",
+      "parameters": [{"role": "instance", "type": 5}],
+      "type": 1
+    },
+    {
+      "kind": "class",
+      "name": "Member",
+      "visibility": "public",
+      "modality": "final",
+      "supers": [5],
+      "annotations": [
+        {
+          "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Label"]},
+          "site": "declaration",
+          "arguments": [
+            {"name": "name", "value": {"kind": "String", "text": "member"}},
+            {"name": "scale", "value": {"kind": "Int", "text": "7"}}
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["Member"],
+      "primary": true,
+      "parameters": [
+        {
+          "role": "value",
+          "type": 2,
+          "name": "id",
+          "annotations": [
+            {
+              "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Label"]},
+              "site": "parameter",
+              "arguments": [
+                {"name": "name", "value": {"kind": "String", "text": "id"}},
+                {"name": "scale", "value": {"kind": "Int", "text": "3"}, "defaulted": true}
+              ]
+            }
+          ]
+        },
+        {"role": "value", "type": 1, "name": "title", "optional": true}
+      ],
+      "type": 6
+    },
+    {
+      "kind": "property",
+      "name": "id",
+      "visibility": "public",
+      "owner": ["Member"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 6}],
+      "type": 2,
+      "annotations": [
+        {
+          "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Label"]},
+          "site": "declaration",
+          "arguments": [
+            {"name": "name", "value": {"kind": "String", "text": "id"}},
+            {"name": "scale", "value": {"kind": "Int", "text": "3"}, "defaulted": true}
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "property",
+      "name": "title",
+      "visibility": "public",
+      "owner": ["Member"],
+      "modality": "final",
+      "setter": "public",
+      "parameters": [{"role": "instance", "type": 6}],
+      "type": 1
+    },
+    {
+      "kind": "function",
+      "name": "greet",
+      "visibility": "public",
+      "owner": ["Member"],
+      "modality": "final",
+      "parameters": [
+        {"role": "instance", "type": 6},
+        {"role": "value", "type": 1, "name": "prefix"},
+        {"role": "value", "type": 7, "name": "target"}
+      ],
+      "type": 1,
+      "annotations": [
+        {
+          "classifier": {"module": "reflect.example/lib", "package": ["demo", "people"], "path": ["Label"]},
+          "site": "declaration",
+          "arguments": [
+            {"name": "name", "value": {"kind": "String", "text": "say"}},
+            {"name": "scale", "value": {"kind": "Int", "text": "3"}, "defaulted": true}
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "function",
+      "name": "display",
+      "visibility": "public",
+      "owner": ["Member"],
+      "modality": "open",
+      "parameters": [{"role": "instance", "type": 6}],
+      "type": 1
+    },
+    {
+      "kind": "function",
+      "name": "rename",
+      "visibility": "public",
+      "owner": ["Member"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 6}, {"role": "value", "type": 1, "name": "newTitle"}],
+      "type": 8
+    },
+    {
+      "kind": "function",
+      "name": "plus",
+      "visibility": "public",
+      "owner": ["Member"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 6}, {"role": "value", "type": 2, "name": "n", "optional": true}],
+      "type": 2
+    },
+    {
+      "kind": "function",
+      "name": "nested",
+      "visibility": "public",
+      "owner": ["Member"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 6}, {"role": "value", "type": 9, "name": "input"}],
+      "type": 9
+    },
+    {
+      "kind": "class",
+      "name": "Box",
+      "visibility": "public",
+      "generics": [{"name": "T", "variance": "out", "bounds": [4]}],
+      "modality": "final",
+      "supers": [4]
+    },
+    {
+      "kind": "constructor",
+      "name": "<init>",
+      "visibility": "public",
+      "owner": ["Box"],
+      "primary": true,
+      "parameters": [{"role": "value", "type": 10, "name": "item"}],
+      "type": 11
+    },
+    {
+      "kind": "property",
+      "name": "item",
+      "visibility": "public",
+      "owner": ["Box"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 11}],
+      "type": 10
+    },
+    {
+      "kind": "function",
+      "name": "unpack",
+      "visibility": "public",
+      "owner": ["Box"],
+      "modality": "final",
+      "parameters": [{"role": "instance", "type": 11}],
+      "type": 10
+    },
+    {
+      "kind": "function",
+      "name": "identity",
+      "visibility": "public",
+      "generics": [{"name": "T", "variance": "invariant", "bounds": [12]}],
+      "modality": "final",
+      "parameters": [{"role": "value", "type": 13, "name": "x"}],
+      "type": 13
+    },
+    {
+      "kind": "function",
+      "name": "sum",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [
+        {"role": "value", "type": 2, "name": "left"},
+        {"role": "value", "type": 2, "name": "right", "optional": true}
+      ],
+      "type": 2
+    },
+    {
+      "kind": "function",
+      "name": "maybe",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [{"role": "value", "type": 7, "name": "value"}],
+      "type": 7
+    },
+    {
+      "kind": "function",
+      "name": "decorate",
+      "visibility": "public",
+      "modality": "final",
+      "parameters": [{"role": "extension", "type": 1}, {"role": "value", "type": 1, "name": "end"}],
+      "type": 1
+    }
+  ]
+}

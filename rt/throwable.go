@@ -47,8 +47,6 @@ type ThrowableBase struct {
 	stack   []uintptr
 	// suppressed are the exceptions added by AddSuppressed (the close failures of `use`, S4-04), in order.
 	suppressed []Throwable
-	// folded is set for an exception converted from a Go panic (P-299): its trace folds the closure frames of a function (see foldClosures).
-	folded bool
 }
 
 func (*ThrowableBase) isThrowable() {}
@@ -76,6 +74,10 @@ func (b *ThrowableBase) Unwrap() error {
 	return b.cause
 }
 
+// A Throwable may be shared across failing children. Keep this lock separate
+// from task locks and out of the value-embeddable ThrowableBase layout.
+var suppressedAccess sync.RWMutex
+
 // AddSuppressed records exception as suppressed by b (Kotlin's `addSuppressed`, the JVM rules): a null exception is a
 // NullPointerException and a self-suppression an IllegalArgumentException, both panics that the Kotlin code sees as exceptions.
 func (b *ThrowableBase) AddSuppressed(exception Throwable) {
@@ -91,11 +93,17 @@ func (b *ThrowableBase) AddSuppressed(exception Throwable) {
 		m := "Self-suppression not permitted"
 		panic(NewIllegalArgumentException(&m, nil))
 	}
+	suppressedAccess.Lock()
 	b.suppressed = append(b.suppressed, exception)
+	suppressedAccess.Unlock()
 }
 
 // Suppressed is a copy of the exceptions added by AddSuppressed (nil when there are none).
-func (b *ThrowableBase) Suppressed() []Throwable { return slices.Clone(b.suppressed) }
+func (b *ThrowableBase) Suppressed() []Throwable {
+	suppressedAccess.RLock()
+	defer suppressedAccess.RUnlock()
+	return slices.Clone(b.suppressed)
+}
 
 // Error is Kotlin's `toString`: `Kind: message`, or just `Kind` when the message is null. It asks the most-derived object, so an override of
 // `message` and the `Kind` of a subclass are used.
@@ -133,7 +141,7 @@ func constructorFrames(pcs []uintptr, kinds []string) int {
 	for {
 		f, more := frames.Next()
 		name, ok := kotlinFrame(f.Function, f.File)
-		if !ok || !isConstructorOf(name, kinds) {
+		if !ok || !isConstructorOf(name, kinds) || sourceFrameName(f.Function, f.File) != "" {
 			return n
 		}
 		n++
@@ -145,12 +153,9 @@ func constructorFrames(pcs []uintptr, kinds []string) int {
 
 func isConstructorOf(name string, kinds []string) bool {
 	// the constructors of a class of a library package are `core.NewParseError` (the package of the class, P-39)
-	local := name
-	if i := strings.Index(name, "."); i >= 0 {
-		local = name[i+1:]
-	}
+	local, _ := sourceSymbol(name)
 	for _, kind := range kinds {
-		if local == "New"+kind || local == "init"+kind {
+		if local == "New"+kind || local == "init"+kind || local == "Init"+kind {
 			return true
 		}
 	}
@@ -159,8 +164,8 @@ func isConstructorOf(name string, kinds []string) bool {
 
 var kindsOfType sync.Map // reflect.Type -> []string
 
-// constructorKinds are the names of the classes of the user's code whose constructors run while self is built: its own class and the ones it
-// extends. The generated struct of a subclass embeds `<Super>Base`, of the same package as itself, so the chain is read off the embedded fields.
+// Generated exception subclasses embed a <Super>Base. Follow the throwable
+// chain across package boundaries, excluding unrelated Go embeddings.
 func constructorKinds(self Throwable) []string {
 	t := reflect.TypeOf(self)
 	if cached, ok := kindsOfType.Load(t); ok {
@@ -170,21 +175,32 @@ func constructorKinds(self Throwable) []string {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	pkg := t.PkgPath()
-	for t.Kind() == reflect.Struct {
-		var next reflect.Type
-		for i := 0; i < t.NumField(); i++ {
-			f := t.Field(i)
-			if f.Anonymous && f.Type.Kind() == reflect.Struct && f.Type.PkgPath() == pkg && strings.HasSuffix(f.Type.Name(), "Base") {
-				next = f.Type
-				kinds = append(kinds, strings.TrimSuffix(f.Type.Name(), "Base"))
-				break
-			}
+	// An exported Go alias may itself end in Base. Keep it intact for
+	// final classes as well as checking the open-class storage spelling.
+	name, _ := unmergeSymbol(t.PkgPath(), t.Name())
+	if name != "" && name != kinds[0] && name != kinds[0]+"Base" {
+		kinds = append(kinds, name)
+		if base, ok := strings.CutSuffix(name, "Base"); ok {
+			kinds = append(kinds, base)
 		}
-		if next == nil {
+	}
+	for t != nil && t.Kind() == reflect.Struct {
+		var parent reflect.Type
+		for i := 0; i < t.NumField(); i++ {
+			field := t.Field(i)
+			base, ok := strings.CutSuffix(field.Type.Name(), "Base")
+			if !ok || !field.Anonymous || field.Type.Kind() != reflect.Struct {
+				continue
+			}
+			if !reflect.PointerTo(field.Type).Implements(reflect.TypeFor[Throwable]()) {
+				continue
+			}
+			parent = field.Type
+			base, _ = unmergeSymbol(parent.PkgPath(), base)
+			kinds = append(kinds, base)
 			break
 		}
-		t = next
+		t = parent
 	}
 	kindsOfType.Store(reflect.TypeOf(self), kinds)
 	return kinds
@@ -778,22 +794,38 @@ func NewGoError(err error) GoError {
 	return b
 }
 
-// StackTraceToString is Kotlin's `stackTraceToString()`: the text of t, one `\tat function (file:line)` line per frame of its stack, then the same
-// for every cause behind `Caused by: `.
+// StackTraceRecoverable is opt-in. Normal structured failures retain the
+// original exception and identity. Debugging tools may ask for a copy.
+type StackTraceRecoverable[T any] interface{ CopyForStackTraceRecovery() T }
+
+// StackTraceToString includes suppressed cleanup failures before their
+// enclosing cause. The graph may contain shared references or cycles.
 func StackTraceToString(t Throwable) string {
 	var sb strings.Builder
-	sb.WriteString(t.Error())
-	writeFrames(&sb, t.Stack(), isFolded(t))
-	for c := t.Cause(); c != nil; c = c.Cause() {
-		sb.WriteString("\nCaused by: " + c.Error())
-		writeFrames(&sb, c.Stack(), isFolded(c))
+	seen := make(map[*ThrowableBase]bool)
+	var visit func(Throwable, string)
+	visit = func(current Throwable, indent string) {
+		if state, ok := current.(interface{ base() *ThrowableBase }); ok {
+			base := state.base()
+			if seen[base] {
+				sb.WriteString("[CIRCULAR REFERENCE: " + current.Error() + "]")
+				return
+			}
+			seen[base] = true
+		}
+		sb.WriteString(current.Error())
+		writeFrames(&sb, current.Stack(), indent)
+		for _, suppressed := range current.Suppressed() {
+			sb.WriteString("\n" + indent + "\tSuppressed: ")
+			visit(suppressed, indent+"\t")
+		}
+		if cause := current.Cause(); cause != nil {
+			sb.WriteString("\n" + indent + "Caused by: ")
+			visit(cause, indent)
+		}
 	}
+	visit(t, "")
 	return sb.String()
-}
-
-func isFolded(t Throwable) bool {
-	b, ok := t.(interface{ base() *ThrowableBase })
-	return ok && b.base().folded
 }
 
 // frame is one logical frame of a stack: the Go function, the file and the line.
@@ -802,14 +834,14 @@ type frame struct {
 	line     int
 }
 
-// traceFrame is a line of a trace: the Kotlin function, whether the Go function was a closure of it (`main.F.func1`), and the position.
+// traceFrame is one visible Kotlin declaration and its call-site position.
 type traceFrame struct {
 	name, file string
 	line       int
-	closure    bool
+	mapped     bool
 }
 
-func writeFrames(sb *strings.Builder, stack []uintptr, fold bool) {
+func writeFrames(sb *strings.Builder, stack []uintptr, indent string) {
 	if len(stack) == 0 {
 		return
 	}
@@ -822,26 +854,37 @@ func writeFrames(sb *strings.Builder, stack []uintptr, fold bool) {
 			break
 		}
 	}
-	for _, f := range traceFrames(fs, fold) {
-		fmt.Fprintf(sb, "\n\tat %s (%s:%d)", f.name, f.file, f.line)
+	for _, f := range traceFrames(fs) {
+		separator := " " // native frames and sources compiled without a name table
+		if f.mapped {
+			separator = ""
+		}
+		fmt.Fprintf(sb, "\n%s\tat %s%s(%s:%d)", indent, f.name, separator, f.file, f.line)
 	}
 }
 
-// traceFrames are the lines of a trace for the frames fs, innermost first: only the Kotlin frames (kotlinFrame). With fold (an exception converted from a
-// Go panic, P-299) a closure frame swallows the frames of its own function that follow it: a try body is a Go closure (`main.main.func1`) that its
-// function calls, and a lambda is one too; the JVM shows a function once per call, so the position of the innermost frame (the line that threw) is
-// kept. A plain frame is never folded, so a recursion keeps all its frames.
-func traceFrames(fs []frame, fold bool) []traceFrame {
+// Compare the *physical* frames before replacing symbols with Kotlin names.
+// The parent of F.func1.2 can be F.func1 or F after inlining. F.func1 is
+// not the parent of a second call to itself or of a sibling closure.
+// Never cross a file or call boundary, including a hidden runtime frame.
+func traceFrames(fs []frame) []traceFrame {
 	var out []traceFrame
-	for _, f := range fs {
+	for i, f := range fs {
 		name, ok := kotlinFrame(f.fn, f.file)
 		if !ok {
 			continue
 		}
-		if n := len(out); fold && n > 0 && out[n-1].closure && out[n-1].name == name {
+		if i > 0 && syntheticCaller(fs[i-1], f) {
 			continue
 		}
-		out = append(out, traceFrame{name, f.file, f.line, closureSuffix.MatchString(f.fn)})
+		original, mapped := lookupFrame(f.fn, f.file)
+		if mapped {
+			if original == "" {
+				continue
+			}
+			name = original
+		}
+		out = append(out, traceFrame{name, f.file, f.line, mapped})
 	}
 	return out
 }

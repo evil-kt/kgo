@@ -7,7 +7,7 @@ import (
 	"goldencase/sinks"
 	"strings"
 
-	"github.com/CaspianVahagn/gokotlin/rt"
+	"github.com/evil-kt/kgo/rt"
 )
 
 //line Main.kt:8:1

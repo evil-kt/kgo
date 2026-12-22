@@ -1,0 +1,19 @@
+Kotlin/Go runtime
+
+Derived from the Go runtime of gokotlin by CaspianVahagn and contributors.
+This version changes the collection representation, numeric and Unicode
+semantics, exception handling and coroutine execution.
+
+The seeded random generator, bounded sampling and duration algorithms
+follow the Kotlin standard library. Copyright 2010-2025 JetBrains s.r.o.
+and Kotlin Programming Language contributors. Apache License, Version 2.0.
+
+The coroutine APIs follow Kotlin and kotlinx.coroutines by JetBrains and
+contributors. The Go implementation uses heap-resident continuation frames,
+dispatch queues, timer callbacks and structured job trees.
+
+Unicode 15.1 data is used by the character and case mapping tables and by
+the generated grapheme properties, normalization pairs, block ranges,
+mirrored character classes and grapheme test vectors.
+Copyright 1991-2023 Unicode, Inc.
+See UNICODE-LICENSE in this directory.

@@ -1,2 +1,0 @@
-gokotlin embeds files the Go way.
-Second line, with ümlaut and 日本.
