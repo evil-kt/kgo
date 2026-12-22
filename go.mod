@@ -5,6 +5,7 @@ go 1.26.0
 tool github.com/IceCream-QAQ/MixGo/cmd/mixgo
 
 ignore (
+	./build
 	./docs
 	./tests
 	./toolchain/tests

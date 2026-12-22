@@ -5,7 +5,7 @@ kgo 让同一个 Go 项目中的 `.kt` 和 `.go` 文件互相调用，编译成�
 **实验性版本 0.5.0。** 当前验证平台为 macOS ARM64，支持完整的 Go 1.26.5、1.27.0、1.27.5 SDK 和 K2 2.5.0、2.4.21。构建编译器需 JDK 25、Python 3.9+ 和 Go。首次执行会下载 [go.mod](go.mod) 锁定的依赖和校验过的 Maven JAR。
 
 ```sh
-git clone https://github.com/evil-kt/kgo.git
+git clone git@github.com:evil-kt/kgo.git
 cd kgo
 ./kgo bootstrap --fetch
 ./kgo -C examples/interop run .

@@ -30,6 +30,19 @@ MixGo 独立维护。根模块通过 `go.mod` 同时固定 `cmd/mixgo` 工具以
 
 从原型迁移时，请同步更换手工声明的运行时依赖、Go 导入和显式 `replace`，再重新构建 Kotlin 代码。原来的 `gokotlin.*` Kotlin 包、编译器内部命名和特定的文件格式标识保留，避免破坏已有 Kotlin 源码。
 
+## 从干净检出验证
+
+```sh
+go mod download
+go -C bind/testdata/gomod mod download
+go test ./...
+go vet ./...
+go -C rt test ./...
+go -C rt vet ./...
+```
+
+绑定器的测试模块独立声明了 `github.com/google/uuid`。若要在断网后运行 `go mod tidy -diff`，需在联网时先执行一次，以缓存间接依赖的测试库。根模块使用 `ignore` 排除构建输出、文档和测试夹具，避免在 `go list ./...` 时将 `build/sdk` 内 SDK 自带的测试程序当成项目包。编译器与运行时的联合测试见[构建说明](../README.md#从源码构建)。
+
 ## 如何找回旧工作流
 
 旧版基于 Gradle 的 CLI、源码导出、Gradle 插件、IntelliJ 插件、发布流水线、生成站点、历史工单和旧项目文档保留在 Git 历史。它们的发布、CI 和插件安装流程不随 kgo 启用。旧启动器中仍由当前编译器调用的桩生成器与 JSON 工具已经移到 `compiler/kgo`。旧 IntelliJ 插件依赖原工程结构，不作为 kgo 的受支持插件发布。
