@@ -20,11 +20,11 @@ package gokotlin.concurrent
 
 import go.context.CancelFunc
 import go.context.Context
-import go.sync.Mutex
-import go.sync.Once
-import go.sync.RWMutex
+import go.sync.MutexPtr as Mutex
+import go.sync.OncePtr as Once
+import go.sync.RWMutexPtr as RWMutex
 import go.time.Duration
-import go.time.Ticker
+import go.time.TickerPtr as Ticker
 import gokotlin.GoName
 
 // ---- durations (`2.seconds` is `2 * time.Second`), the one declaration for every extension (P-162: `gokotlin.http` has none of its own)
@@ -51,7 +51,7 @@ external fun contextWithCancel(parent: Context): Pair<Context, CancelFunc>
 @GoName(name = "WithTimeout", pkg = "context", results = 2)
 external fun contextWithTimeout(parent: Context, timeout: Duration): Pair<Context, CancelFunc>
 
-@GoName(name = "WithDeadline", pkg = "context", results = 2, params = ",val")
+@GoName(name = "WithDeadline", pkg = "context", results = 2)
 external fun contextWithDeadline(parent: Context, deadline: go.time.Time): Pair<Context, CancelFunc>
 
 @GoName(name = "WithValue", pkg = "context", results = 1)
@@ -106,9 +106,9 @@ inline fun Once.doOnce(noinline block: () -> Unit) = `do`(block)
 
 // ---- atomics: the types of package sync/atomic under shorter names
 
-typealias AtomicLong = go.sync.atomic.Int64
-typealias AtomicBoolean = go.sync.atomic.Bool
-typealias AtomicRef<T> = go.sync.atomic.Pointer<T>
+typealias AtomicLong = go.sync.atomic.Int64Ptr
+typealias AtomicBoolean = go.sync.atomic.BoolPtr
+typealias AtomicRef<T> = go.sync.atomic.PointerPtr<T>
 
 // ---- ticker
 

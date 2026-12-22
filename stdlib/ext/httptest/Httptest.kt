@@ -1,4 +1,7 @@
 // gokt-ext-go: net/http net/http/httptest testing io strings bytes encoding/json
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-277 (ADR-0038, spec 08 §6): in-process tests of an http.Handler, phase 1. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go of
 // its own: `serve` becomes `httptest.NewRequest` + `httptest.NewRecorder` + `h.ServeHTTP(rec, req)`, `withTestServer` an `httptest.NewServer` with a `defer srv.Close()`.
@@ -8,11 +11,11 @@
 package gokotlin.httptest
 
 import go.net.http.Handler
-import go.net.http.Request
-import go.net.http.Response
-import go.net.http.httptest.ResponseRecorder
-import go.net.http.httptest.Server
-import go.testing.T
+import go.net.http.RequestPtr as Request
+import go.net.http.ResponsePtr as Response
+import go.net.http.httptest.ResponseRecorderPtr as ResponseRecorder
+import go.net.http.httptest.ServerPtr as Server
+import go.testing.TPtr as T
 
 // Each form is its own overload (not a default `configure = {}`): a default would allocate an empty closure in the generated Go.
 
@@ -52,7 +55,7 @@ inline fun Handler.serve(method: String, target: String, body: String, configure
 
 /** Calls this handler in-process with [value] as a JSON body (`Content-Type: application/json`, `json.Marshal`); a value that cannot be marshalled throws the `GoError`. */
 inline fun Handler.serveJson(method: String, target: String, value: Any?): ResponseRecorder {
-    val req = go.net.http.httptest.newRequest(method, target, go.bytes.newReader(go.encoding.json.marshal(value)))
+    val req = go.net.http.httptest.newRequest(method, target, go.bytes.newReader(go.encoding.json.marshalOrThrow(value)))
     req.header.set("Content-Type", "application/json")
     val rec = go.net.http.httptest.newRecorder()
     serveHTTP(rec, req)
@@ -61,7 +64,7 @@ inline fun Handler.serveJson(method: String, target: String, value: Any?): Respo
 
 /** [serveJson] with a [configure] block that runs after the content type is set (it may override it or add headers). */
 inline fun Handler.serveJson(method: String, target: String, value: Any?, configure: Request.() -> Unit): ResponseRecorder {
-    val req = go.net.http.httptest.newRequest(method, target, go.bytes.newReader(go.encoding.json.marshal(value)))
+    val req = go.net.http.httptest.newRequest(method, target, go.bytes.newReader(go.encoding.json.marshalOrThrow(value)))
     req.header.set("Content-Type", "application/json")
     req.configure()
     val rec = go.net.http.httptest.newRecorder()
@@ -79,9 +82,9 @@ inline fun ResponseRecorder.bodyText(): String = body!!.string()
 inline fun Response.bodyText(): String {
     val body = body!!
     try {
-        return go.io.readAll(body).decodeToString()
+        return go.io.readAllOrThrow(body).decodeToString()
     } finally {
-        try { body.close() } catch (_: Throwable) {}
+        body.close()
     }
 }
 

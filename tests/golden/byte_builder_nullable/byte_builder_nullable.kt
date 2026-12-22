@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+import kotlin.go.ByteBuilder
+
 // P-365 (goktmark MK-36): a nullable ByteBuilder is the nil-able *rt.ByteBuilder
 class Holder {
     var buf: ByteBuilder? = null

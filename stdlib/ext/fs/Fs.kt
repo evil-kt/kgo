@@ -1,4 +1,7 @@
 // gokt-ext-go: os io io/fs path/filepath bufio errors
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-281 (ADR-0038, spec 08 section 3): files and lifetimes over `os` / `io/fs`. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go
 // of its own. Modes are Go's defaults, `0o644` for files and `0o755` for directories, written `FileMode("644".toInt(8))` (ADR-0049 folds it to `fs.FileMode(0o644)`).
@@ -10,28 +13,29 @@
 package gokotlin.fs
 
 import go.bufio.newScanner
-import go.io.copy
+import go.io.copyOrThrow as copy
 import go.io.fs.FS
 import go.io.fs.FileMode
 import go.io.fs.DirEntry
 import go.io.fs.errNotExist
-import go.io.fs.walkDir as fsWalkDir
-import go.io.fs.readFile as fsReadFile
+import go.io.fs.walkDirOrThrow as fsWalkDir
+import go.io.fs.readFileOrThrow as fsReadFile
 import go.errors.`is`
 import go.os.*
+import go.os.FilePtr as File
 import go.path.filepath.base
 import go.path.filepath.dir as parentDir
-import go.path.filepath.walkDir as pathWalkDir
+import go.path.filepath.walkDirOrThrow as pathWalkDir
 
 // ---- read
 
 /** `string(os.ReadFile(path))`. Throws the `GoError` of `os.ReadFile` (also for a missing file: [readTextOrNull] returns null instead). */
-inline fun readText(path: String): String = readFile(path).decodeToString()
+inline fun readText(path: String): String = readFileOrThrow(path).decodeToString()
 
 /** Like [readText], but null when the file does not exist (`fs.ErrNotExist`); every other error is thrown. */
 inline fun readTextOrNull(path: String): String? =
     try {
-        readFile(path).decodeToString()
+        readFileOrThrow(path).decodeToString()
     } catch (e: GoError) {
         if (`is`(e, errNotExist)) null else throw e
     }
@@ -41,7 +45,7 @@ inline fun FS.readText(name: String): String = fsReadFile(this, name).decodeToSt
 
 /** Calls [onLine] for every line of the file (`bufio.Scanner`, the line break is not part of the line); the file is closed afterwards and `scanner.Err()` is thrown. A line over 64 KiB throws `bufio.ErrTooLong`. */
 inline fun forEachLine(path: String, onLine: (String) -> Unit) {
-    val f = open(path)
+    val f = openOrThrow(path)
     try {
         val scanner = newScanner(f)
         while (scanner.scan()) onLine(scanner.text())
@@ -54,7 +58,7 @@ inline fun forEachLine(path: String, onLine: (String) -> Unit) {
 /** `os.Stat`: true for a file or a directory, false for `fs.ErrNotExist`; every other error is thrown. */
 inline fun exists(path: String): Boolean =
     try {
-        stat(path)
+        statOrThrow(path)
         true
     } catch (e: GoError) {
         if (`is`(e, errNotExist)) false else throw e
@@ -64,38 +68,38 @@ inline fun exists(path: String): Boolean =
 
 /** `os.WriteFile(path, []byte(text), perm)`: creates or truncates the file (mode [perm] only when it is created); the close is part of `WriteFile` and its error is thrown. */
 inline fun writeText(path: String, text: String, perm: FileMode = FileMode("644".toInt(8))) {
-    writeFile(path, text.toByteArray(), perm)
+    writeFileOrThrow(path, text.toByteArray(), perm)
 }
 
 /** Appends [text] (`O_WRONLY|O_CREATE|O_APPEND`, mode [perm] when created); the close completes a write and is checked, its error is thrown. */
 inline fun appendText(path: String, text: String, perm: FileMode = FileMode("644".toInt(8))) {
-    val f = openFile(path, O_WRONLY or O_CREATE or O_APPEND, perm)
+    val f = openFileOrThrow(path, O_WRONLY or O_CREATE or O_APPEND, perm)
     try {
-        f.writeString(text)
+        f.writeStringOrThrow(text)
     } catch (e: Throwable) {
         f.closeResult()
         throw e
     }
-    f.close()
+    f.closeOrThrow()
 }
 
 /** `os.MkdirAll(path, 0o755)`. */
 inline fun mkdirAll(path: String) {
-    mkdirAll(path, FileMode("755".toInt(8)))
+    mkdirAllOrThrow(path, FileMode("755".toInt(8)))
 }
 
 /** Copies one file: [dst] is created or truncated with mode [perm]; the close of [dst] is checked, the close of [src] is a release. */
 inline fun copyFile(src: String, dst: String, perm: FileMode = FileMode("644".toInt(8))) {
-    val input = open(src)
+    val input = openOrThrow(src)
     try {
-        val output = openFile(dst, O_WRONLY or O_CREATE or O_TRUNC, perm)
+        val output = openFileOrThrow(dst, O_WRONLY or O_CREATE or O_TRUNC, perm)
         try {
             copy(output, input)
         } catch (e: Throwable) {
             output.closeResult()
             throw e
         }
-        output.close()
+        output.closeOrThrow()
     } finally {
         input.closeResult()
     }
@@ -103,7 +107,7 @@ inline fun copyFile(src: String, dst: String, perm: FileMode = FileMode("644".to
 
 /** `os.CopyFS(dst, os.DirFS(src))`: copies a directory tree, never overwrites (`fs.ErrExist`); files get `0o666` plus the execute bits, directories `0o777`, before the umask. */
 inline fun copyTree(src: String, dst: String) {
-    copyFS(dst, dirFS(src))
+    copyFSOrThrow(dst, dirFS(src))
 }
 
 // ---- lifetimes
@@ -113,14 +117,14 @@ inline fun copyTree(src: String, dst: String) {
  * When the block or any step throws, the temporary file is closed and removed (errors of that cleanup are dropped) and [path] is untouched.
  */
 inline fun writeAtomic(path: String, perm: FileMode = FileMode("644".toInt(8)), content: File.() -> Unit) {
-    val tmp = createTemp(parentDir(path), base(path) + ".*.tmp")
+    val tmp = createTempOrThrow(parentDir(path), base(path) + ".*.tmp")
     var done = false
     try {
         tmp.content()
-        tmp.chmod(perm)
-        tmp.sync()
-        tmp.close()
-        rename(tmp.name(), path)
+        tmp.chmodOrThrow(perm)
+        tmp.syncOrThrow()
+        tmp.closeOrThrow()
+        renameOrThrow(tmp.name(), path)
         done = true
     } finally {
         if (!done) {
@@ -132,7 +136,7 @@ inline fun writeAtomic(path: String, perm: FileMode = FileMode("644".toInt(8)), 
 
 /** `os.MkdirTemp("", pattern)`, runs [block] with the directory and removes it with everything in it on every way out (`os.RemoveAll`, its error dropped). */
 inline fun <T> withTempDir(pattern: String = "gokt-*", block: (dir: String) -> T): T {
-    val dir = mkdirTemp("", pattern)
+    val dir = mkdirTempOrThrow("", pattern)
     return try {
         block(dir)
     } finally {
@@ -148,34 +152,34 @@ inline fun <T> withTempDir(pattern: String = "gokt-*", block: (dir: String) -> T
  * that cannot be read) is thrown without calling [visit], so `entry` is never null. The block is one Go func literal: no non-local `return`, `return@walk` leaves it.
  */
 inline fun walk(root: String, crossinline visit: (path: String, entry: DirEntry) -> GoError?) {
-    pathWalkDir(root) { path, entry, err -> if (err != null) err else visit(path, entry) }
+    pathWalkDir(root, go.io.fs.WalkDirFunc { path, entry, err -> if (err != null) err else visit(path, entry) })
 }
 
 /** `fs.WalkDir(fsys, root, ..)` over any `fs.FS` (`dirFS`, an embedded `FS`, `os.Root.FS()`); paths are relative to the `FS` and use `/`. Same visitor rules as [walk]. */
 inline fun FS.walk(root: String = ".", crossinline visit: (path: String, entry: DirEntry) -> GoError?) {
-    fsWalkDir(this, root) { path, entry, err -> if (err != null) err else visit(path, entry) }
+    fsWalkDir(this, root, go.io.fs.WalkDirFunc { path, entry, err -> if (err != null) err else visit(path, entry) })
 }
 
 /** Every entry under [root] that is not a directory (a file, a symlink), as `filepath.WalkDir` gives the path, in walk order; any error is thrown. */
 inline fun walkFiles(root: String): List<String> {
     val out = mutableListOf<String>()
-    pathWalkDir(root) { path, entry, err ->
+    pathWalkDir(root, go.io.fs.WalkDirFunc { path, entry, err ->
         if (err != null) err else {
             if (!entry.isDir()) out.add(path)
             null
         }
-    }
+    })
     return out
 }
 
 /** Like [walkFiles] over an `fs.FS`; paths are relative to the `FS`. */
 inline fun FS.walkFiles(root: String = "."): List<String> {
     val out = mutableListOf<String>()
-    fsWalkDir(this, root) { path, entry, err ->
+    fsWalkDir(this, root, go.io.fs.WalkDirFunc { path, entry, err ->
         if (err != null) err else {
             if (!entry.isDir()) out.add(path)
             null
         }
-    }
+    })
     return out
 }

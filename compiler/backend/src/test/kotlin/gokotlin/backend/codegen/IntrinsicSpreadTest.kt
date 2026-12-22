@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.backend.codegen
 
 import gokotlin.goast.Assign
@@ -61,12 +64,14 @@ class IntrinsicSpreadTest {
     }
 
     @Test
-    fun `a spread placeholder outside the end of append is read as elements`() {
-        // the first argument of append and any other call never take the slice of a spread: the placeholder's elements are asked for (here: the stub fails)
+    fun `only the trailing placeholder can supply a variadic slice`() {
+        // The first parameter is a fixed argument. The test stub fails if a
+        // spread in that position is read as ordinary elements.
         val holes = Holes(listOf(listOf(Ident("a")), listOf(Ident("b"))), mapOf(0 to Ident("xs")))
         val failure = runCatching { expand("append(\$0, \$1)", holes) }.exceptionOrNull()
         assertEquals("a spread placeholder read as elements", failure?.message)
         val other = Holes(listOf(listOf(Ident("a")), listOf(Ident("b"))), mapOf(1 to Ident("xs")))
-        assertEquals("a spread placeholder read as elements", runCatching { expand("fmt.Println(\$0, \$1)", other) }.exceptionOrNull()?.message)
+        assertEquals("fmt.Println(a, xs...)", expand("fmt.Println(\$0, \$1)", other))
+        assertEquals("fmt.Println(xs...)", expand("fmt.Println(\$0)", holes))
     }
 }

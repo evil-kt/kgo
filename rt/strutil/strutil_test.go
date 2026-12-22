@@ -51,6 +51,7 @@ func TestPadStart(t *testing.T) {
 		{"abc", 2, '*', "abc"},
 		{"", 2, ' ', "  "},
 		{"héllo", 7, '*', "**héllo"},
+		{"😀", 3, '*', "*😀"},
 		{"7", 3, 'é', "éé7"},
 	}
 	for _, tt := range tests {
@@ -145,6 +146,8 @@ func TestAtoiOrNil(t *testing.T) {
 		want *int
 	}{
 		{"7", &seven},
+		{"2147483648", nil},
+		{"-2147483649", nil},
 		{"x7", nil},
 		{"", nil},
 		{"7.5", nil},
@@ -302,10 +305,12 @@ func TestCharAt(t *testing.T) {
 	}{
 		{"ascii", "abc", 1, 'b'},
 		{"start of a two byte char", "héllo", 1, 'é'},
-		{"continuation byte", "héllo", 2, utf8.RuneError},
+		{"next code unit", "héllo", 2, 'l'},
 		{"after it", "héllo", 3, 'l'},
 		{"three byte char", "a€", 1, '€'},
-		{"four byte char", "😀x", 0, '😀'},
+		{"high surrogate", "😀x", 0, 0xd83d},
+		{"low surrogate", "😀x", 1, 0xde00},
+		{"after supplementary", "😀x", 2, 'x'},
 		{"invalid byte", "\xff", 0, utf8.RuneError},
 	}
 	for _, tt := range tests {
@@ -334,6 +339,7 @@ func TestIndexFrom(t *testing.T) {
 		want   int
 	}{
 		{"abcabc", "b", 2, 4},
+		{"😀x", "x", 1, 2},
 		{"abcabc", "b", 5, -1},
 		{"abcabc", "b", -3, 1},
 		{"abc", "", 5, 3},
@@ -410,6 +416,8 @@ func TestAtoiRadix(t *testing.T) {
 		ok    bool
 	}{
 		{"600", 8, 384, true},
+		{"80000000", 16, 0, false},
+		{"7fffffff", 16, 2147483647, true},
 		{"0755", 8, 493, true},
 		{"-17", 8, -15, true},
 		{"+7", 10, 7, true},
@@ -484,8 +492,8 @@ func TestHasPrefixFrom(t *testing.T) {
 		{"hello", "o", 5, false},
 		{"hello", "", -1, false},
 		{"hello", "h", -1, false},
-		{"héllo", "llo", 3, true},
-		{"héllo", "llo", 2, false},
+		{"héllo", "llo", 3, false},
+		{"héllo", "llo", 2, true},
 		{"", "", 0, true},
 	}
 	for _, tt := range tests {

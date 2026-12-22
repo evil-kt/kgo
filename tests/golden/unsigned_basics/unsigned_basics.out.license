@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+unsigned_basics.out was modified by the kgo contributors.
+Upstream file: tests/golden/unsigned_basics/unsigned_basics.out in gokotlin 0.12.0-alpha.

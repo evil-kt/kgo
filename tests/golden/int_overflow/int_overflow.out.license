@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+int_overflow.out was modified by the kgo contributors.
+Upstream file: tests/golden/int_overflow/int_overflow.out in gokotlin 0.12.0-alpha.

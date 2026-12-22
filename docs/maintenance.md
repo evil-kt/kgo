@@ -16,6 +16,8 @@ kgo 从 CaspianVahagn 的 [gokotlin 0.12.0-alpha](https://github.com/CaspianVaha
 
 MixGo 独立维护。根模块通过 `go.mod` 同时固定 `cmd/mixgo` 工具以及 `protocol`、`goform` 的版本。升级时在仓库根目录执行 `go get -tool github.com/IceCream-QAQ/MixGo/cmd/mixgo@<提交或版本>`，审查 `go.mod` 与 `go.sum`，再重新运行 `./kgo bootstrap`、`./kgo check` 和跨版本矩阵。
 
+[从 gokotlin 方言迁移到 Kotlin/Go](dialect-audit.md)说明了数字和文本语义、Go 入口检查、已移除的旧工具及快照复验方式。
+
 ## 模块路径
 
 | 原路径或用途 | 当前 Go 导入路径 |

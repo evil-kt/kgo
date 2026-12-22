@@ -86,8 +86,7 @@ fun main(args:Array<String>) {
         val std=File(args[1])
         for(f in File(std,"src").walkTopDown().filter{it.extension=="kt"}.sortedBy{it.path}) {
             val path=f.relativeTo(File(std,"src")).invariantSeparatorsPath
-            val override=File(std,"kgo/$path")
-            scan("go",path,(if(override.exists()) override else f).readText())
+            scan("go",path,f.readText())
         }
     }finally {Disposer.dispose(state)}
 }

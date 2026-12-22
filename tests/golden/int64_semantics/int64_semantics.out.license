@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+int64_semantics.out was modified by the kgo contributors.
+Upstream file: tests/golden/int64_semantics/int64_semantics.out in gokotlin 0.12.0-alpha.

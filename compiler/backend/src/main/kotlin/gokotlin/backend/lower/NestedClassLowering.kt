@@ -23,7 +23,7 @@ class NestedClassLowering : GoktLowering {
     override fun lower(module: IrModuleFragment, ctx: GoktContext) {
         for (file in module.files) {
             if (isStdlib(file)) continue
-            if (ctx.typedReferences) InnerClassLowering(ctx).lower(file)
+            InnerClassLowering(ctx).lower(file)
             if (file.declarations.none { it is IrClass && it.declarations.any(::liftable) }) continue
             val out = ArrayList<IrDeclaration>()
             fun visit(d: IrDeclaration) {

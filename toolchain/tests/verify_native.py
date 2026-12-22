@@ -18,6 +18,7 @@ with tempfile.TemporaryDirectory(prefix="kgo-native-") as tmp:
         ("extensions",here/"fixtures/extensions",
          "Kotlin/Go MixGo\nKotlin/Go friend\n25ms\nalpha/beta\n3\n"
          '{"id":42,"items":["alpha","beta"],"counters":{"x":3}}\n'),
+        ("scalars",here/"fixtures/scalars","scalar boundaries ok\n"),
         ("groupbridge",here/"fixtures/groupbridge","435\nfirst failure\ngroup joined\n"),
         ("genericcycle",here/"fixtures/genericcycle","41 ok 3 0 8 z\n"),
         ("annotations",here/"fixtures/annotations","10\n"),

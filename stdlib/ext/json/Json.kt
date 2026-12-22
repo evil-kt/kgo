@@ -1,4 +1,7 @@
 // gokt-ext-go: encoding/json io
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-276 (ADR-0038, spec 08 section 2): `encoding/json` without the byte-array and pointer noise. A compiler-shipped extension source: every declaration is
 // `inline`, so it emits no Go of its own. `decodeJson(target)` fills the object it is given and returns it (so Kotlin defaults of a class stay), the same shape as
@@ -8,56 +11,59 @@
 package gokotlin.json
 
 import go.encoding.json.*
+import go.encoding.json.SyntaxErrorPtr as SyntaxError
+import go.encoding.json.DecoderPtr as Decoder
+import go.encoding.json.EncoderPtr as Encoder
 import go.io.Reader
 import go.io.Writer
 
 // ---- encode
 
 /** `string(json.Marshal(v))`: this value as compact JSON. Throws the `GoError` of `encoding/json` (an unsupported type, a failing `MarshalJSON`). */
-inline fun Any?.toJson(): String = marshal(this).decodeToString()
+inline fun Any?.toJson(): String = marshalOrThrow(this).decodeToString()
 
 /** `string(json.MarshalIndent(v, "", indent))`: this value as indented JSON, [indent] is two spaces unless given. */
-inline fun Any?.toJsonIndented(indent: String = "  "): String = marshalIndent(this, "", indent).decodeToString()
+inline fun Any?.toJsonIndented(indent: String = "  "): String = marshalIndentOrThrow(this, "", indent).decodeToString()
 
 // ---- decode: the target is passed in, filled and returned
 
 /** `json.Unmarshal([]byte(this), target)`; [target] is an object of a `@GoTags("json")` class with `var` properties; a property the JSON does not mention keeps its value. Throws a `GoError` on invalid JSON. */
 inline fun <T : Any> String.decodeJson(target: T): T {
-    unmarshal(toByteArray(), target)
+    unmarshalOrThrow(toByteArray(), target)
     return target
 }
 
 /** `json.Unmarshal([]byte(this), &m)`: the decoded map is returned (a map passed in is replaced, as in Go a nil map would be allocated). Values that are classes get Go zero values, not Kotlin defaults. */
 inline fun <K, V> String.decodeJson(target: Map<K, V>): Map<K, V> {
     var m = target
-    unmarshal(toByteArray(), ptr(m))
+    unmarshalOrThrow(toByteArray(), ptr(m))
     return m
 }
 
 /** `json.Unmarshal([]byte(this), &l)`: the decoded list is returned. Elements that are classes are made by `encoding/json`: Go zero values, not Kotlin defaults. */
 inline fun <E> String.decodeJson(target: List<E>): List<E> {
     var l = target
-    unmarshal(toByteArray(), ptr(l))
+    unmarshalOrThrow(toByteArray(), ptr(l))
     return l
 }
 
 /** [String.decodeJson] for bytes. */
 inline fun <T : Any> ByteArray.decodeJson(target: T): T {
-    unmarshal(this, target)
+    unmarshalOrThrow(this, target)
     return target
 }
 
 /** [String.decodeJson] for bytes. */
 inline fun <K, V> ByteArray.decodeJson(target: Map<K, V>): Map<K, V> {
     var m = target
-    unmarshal(this, ptr(m))
+    unmarshalOrThrow(this, ptr(m))
     return m
 }
 
 /** [String.decodeJson] for bytes. */
 inline fun <E> ByteArray.decodeJson(target: List<E>): List<E> {
     var l = target
-    unmarshal(this, ptr(l))
+    unmarshalOrThrow(this, ptr(l))
     return l
 }
 
@@ -70,14 +76,14 @@ inline fun <E> ByteArray.decodeJson(target: List<E>): List<E> {
  */
 inline fun <reified T> String.decodeJson(): T {
     var v = zeroValue<T>()
-    unmarshal(toByteArray(), ptr(v))
+    unmarshalOrThrow(toByteArray(), ptr(v))
     return v
 }
 
 /** [String.decodeJson] for bytes. */
 inline fun <reified T> ByteArray.decodeJson(): T {
     var v = zeroValue<T>()
-    unmarshal(this, ptr(v))
+    unmarshalOrThrow(this, ptr(v))
     return v
 }
 
@@ -94,7 +100,7 @@ inline fun <T : Any> Reader.forEachJson(make: () -> T, block: (T) -> Unit) {
     val dec = newDecoder(this)
     while (dec.more()) {
         val v = make()
-        dec.decode(v)
+        dec.decodeOrThrow(v)
         block(v)
     }
 }

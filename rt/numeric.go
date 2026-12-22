@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package rt
 
 import "math"
@@ -20,10 +23,20 @@ func DoubleToLong(x float64) int64 {
 	return int64(x)
 }
 
-// DoubleToInt is Kotlin's `Double.toInt()` for the 64 bit `Int` of the dialect (D1): the same saturation as [DoubleToLong].
-func DoubleToInt(x float64) int { return int(DoubleToLong(x)) }
+// DoubleToInt saturates at the 32-bit Kotlin bounds before any narrower conversion.
+func DoubleToInt(n float64) int {
+	switch {
+	case math.IsNaN(n):
+		return 0
+	case n >= math.MaxInt32:
+		return math.MaxInt32
+	case n <= math.MinInt32:
+		return math.MinInt32
+	}
+	return int(int32(n))
+}
 
-// DoubleToULong is Kotlin's `Double.toULong()` (and `toUInt()`, a 64 bit `UInt`, D3): it truncates toward zero, saturates at 0 and at the
+// DoubleToULong is Kotlin's `Double.toULong()`: it truncates toward zero, saturates at 0 and at the
 // ULong range, and maps NaN to 0, where a Go conversion of an out of range value is implementation defined.
 func DoubleToULong(x float64) uint64 {
 	switch {

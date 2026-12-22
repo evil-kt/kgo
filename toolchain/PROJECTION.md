@@ -147,6 +147,10 @@ class LastByte : Reader {
 将这个类交给 Go 的 `io.Reader` 后，Go 能同时收到一个字节和原始的 `io.EOF`。
 调用方应先消费 `n` 个字节，再处理 `err`。
 
+## 标量宽度和文本
+
+Go `int`、`uint` 和 `rune` 进入 Kotlin `Int`、`UInt` 和 `Char` 时，按 32 位有符号、32 位无符号和 16 位无符号范围检查。整型越界抛出 `ArithmeticException`，字符越界抛出 `IllegalArgumentException`。载体仍是 Go 原有的类型。需要无损传递较大整数时，让 Go 入口返回 `int64` 或 `uint64`。需要完整 Unicode 码点时可以由 Go 返回 `int(r)`，或显式导入 `kotlin.go.runes` 获得 `List<Int>`。见[混编测试](tests/fixtures/scalars/Main.kt)和[迁移说明](../docs/dialect-audit.md)。
+
 ## 值、指针和写回
 
 | Go 声明 | Kotlin 视图 | 语义 |

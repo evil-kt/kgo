@@ -8,130 +8,132 @@ import kotlin.contracts.*
 
 import gokotlin.internal.GoIntrinsic
 
-public class StringBuilder : CharSequence, Appendable {
-    @GoIntrinsic("new(strings.Builder)")
+public class StringBuilder : CharSequence, Appendable, Comparable<StringBuilder> {
+    @GoIntrinsic("\$0.CompareTo(\$1)")
+    public override operator fun compareTo(other: StringBuilder): Int
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewStringBuilder(16)")
     public constructor()
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Builder(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.NewStringBuilder(\$0)")
     public constructor(capacity: Int)
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.NewBuilder(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.StringBuilderFrom(\$0)")
     public constructor(content: String)
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.NewBuilder(\$0)")
+    @GoIntrinsic("`github.com/evil-kt/kgo/rt`.StringBuilderFrom(\$0)")
     public constructor(content: CharSequence)
-    @get:GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.TextSize(\$0.String())")
+    @get:GoIntrinsic("\$0.Len()")
     public override val length: Int
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.UnitAt(\$0.String(), \$1)")
+    @GoIntrinsic("\$0.KCharAt(\$1)")
     public override operator fun get(index: Int): Char
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.SetAt(\$0, \$1, \$2)", statement = true)
+    @GoIntrinsic("\$0.SetAt(\$1, \$2)", statement = true)
     public operator fun set(index: Int, value: Char): Unit
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Substring(\$0.String(), \$1, \$2)")
+    @GoIntrinsic("\$0.KSubSequence(\$1, \$2)")
     public override fun subSequence(startIndex: Int, endIndex: Int): CharSequence
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: String): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: String): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: String): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: String?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: String?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: String?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.AppendSequence(\$1, false)")
     public override fun append(value: CharSequence?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.AppendSequence(\$1, true)")
     public fun appendLine(value: CharSequence?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.InsertSequence(\$1, \$2)")
     public fun insert(index: Int, value: CharSequence?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public override fun append(value: Char): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Char): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Char): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: Boolean): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Boolean): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Boolean): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: Long): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Long): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Long): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: Float): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Float): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Float): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: Double): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Double): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Double): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: Any?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Any?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Any?): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: Byte): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Byte): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Byte): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: Short): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: Short): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: Short): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, false)")
+    @GoIntrinsic("\$0.Append(\$1, false)")
     public fun append(value: CharArray): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \$1, true)")
+    @GoIntrinsic("\$0.Append(\$1, true)")
     public fun appendLine(value: CharArray): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Insert(\$0, \$1, \$2)")
+    @GoIntrinsic("\$0.Insert(\$1, \$2)")
     public fun insert(index: Int, value: CharArray): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.AppendRange(\$0, \$1, \$2, \$3)")
+    @GoIntrinsic("\$0.AppendRange(\$1, \$2, \$3)")
     public fun appendRange(value: CharArray, startIndex: Int, endIndex: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.InsertRange(\$0, \$1, \$2, \$3, \$4)")
+    @GoIntrinsic("\$0.InsertRange(\$1, \$2, \$3, \$4)")
     public fun insertRange(index: Int, value: CharArray, startIndex: Int, endIndex: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.AppendRange(\$0, \$1, \$2, \$3)")
+    @GoIntrinsic("\$0.AppendRange(\$1, \$2, \$3)")
     public fun appendRange(value: CharSequence, startIndex: Int, endIndex: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.InsertRange(\$0, \$1, \$2, \$3, \$4)")
+    @GoIntrinsic("\$0.InsertRange(\$1, \$2, \$3, \$4)")
     public fun insertRange(index: Int, value: CharSequence, startIndex: Int, endIndex: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Append(\$0, \"\", true)")
+    @GoIntrinsic("\$0.Append(\"\", true)")
     public fun appendLine(): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.AppendRange(\$0, \$1, \$2, \$3)")
+    @GoIntrinsic("\$0.AppendRange(\$1, \$2, \$3)")
     public override fun append(value: CharSequence?, startIndex: Int, endIndex: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.ReverseBuilder(\$0)")
+    @GoIntrinsic("\$0.Reverse()")
     public fun reverse(): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.ClearBuilder(\$0)")
+    @GoIntrinsic("\$0.Clear()")
     public fun clear(): StringBuilder
     @GoIntrinsic("\$0.Cap()")
     public fun capacity(): Int
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Grow(\$0, \$1)", statement = true)
+    @GoIntrinsic("\$0.EnsureCapacity(\$1)", statement = true)
     public fun ensureCapacity(minimumCapacity: Int): Unit
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.BuilderLength(\$0, \$1)", statement = true)
+    @GoIntrinsic("\$0.SetLength(\$1)", statement = true)
     public fun setLength(newLength: Int): Unit
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.TrimBuilder(\$0)", statement = true)
+    @GoIntrinsic("\$0.TrimToSize()", statement = true)
     public fun trimToSize(): Unit
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.DeleteAt(\$0, \$1)")
+    @GoIntrinsic("\$0.DeleteAt(\$1)")
     public fun deleteAt(index: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.SetRange(\$0, \$1, \$2, \"\")")
+    @GoIntrinsic("\$0.SetRange(\$1, \$2, \"\")")
     public fun deleteRange(startIndex: Int, endIndex: Int): StringBuilder
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.SetRange(\$0, \$1, \$2, \$3)")
+    @GoIntrinsic("\$0.SetRange(\$1, \$2, \$3)")
     public fun setRange(startIndex: Int, endIndex: Int, value: String): StringBuilder
     @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Suffix(\$0.String(), \$1)")
     public fun substring(startIndex: Int): String
@@ -151,7 +153,7 @@ public class StringBuilder : CharSequence, Appendable {
     public fun lastIndexOf(string: String): Int
     @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Find(\$0.String(), \$1, \$2, false, true)")
     public fun lastIndexOf(string: String, startIndex: Int): Int
-    @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.BuilderText(\$0)")
+    @GoIntrinsic("\$0.String()")
     public override fun toString(): String
 }
 

@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+strings_utf8.out was modified by the kgo contributors.
+Upstream file: tests/golden/strings_utf8/strings_utf8.out in gokotlin 0.12.0-alpha.

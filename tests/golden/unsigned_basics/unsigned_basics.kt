@@ -1,5 +1,7 @@
-// P-07: UByte, UShort, UInt and ULong (D3): literals, wrapping arithmetic, unsigned division and comparison, conversions, ranges.
-// UInt is 64 bit like Int (D1): its arithmetic wraps at 2^64 and UInt.MAX_VALUE is 2^64 - 1 (docs/dialect.md, Unsigned integers).
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+// Unsigned promotion, 32-bit UInt and 64-bit ULong.
 
 fun describe(x: UInt): String = if (x > 100u) "big $x" else "small $x"
 

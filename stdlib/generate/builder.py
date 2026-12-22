@@ -11,50 +11,46 @@ import kotlin.contracts.*
 
 import gokotlin.internal.GoIntrinsic
 
-public class StringBuilder : CharSequence, Appendable {''']
-# The source backend uses strings.Builder. The joint backend tracks
-# capacity and mutation in UTF-16 units on one identity-bearing object.
-native=[lines[0].replace('CharSequence, Appendable {', 'CharSequence, Appendable, Comparable<StringBuilder> {')]
-native.append(r'    @GoIntrinsic("\$0.CompareTo(\$1)")')
-native.append('    public override operator fun compareTo(other: StringBuilder): Int')
+public class StringBuilder : CharSequence, Appendable, Comparable<StringBuilder> {''']
+lines.append(r'    @GoIntrinsic("\$0.CompareTo(\$1)")')
+lines.append('    public override operator fun compareTo(other: StringBuilder): Int')
 runtime='`github.com/evil-kt/kgo/rt`.'
-def add(sig,expr,stmt=False,typed=None):
-    for output,code in ((lines,expr),(native,typed or expr)):
-        target=code.replace('@','`github.com/evil-kt/kgo/rt/strutil`.').replace('$','\\$').replace('"','\\"')
-        tag='@get:' if 'val ' in sig else '@'
-        output.append('    '+tag+'GoIntrinsic("'+target+'"'+(', statement = true' if stmt else '')+')')
-        output.append('    public '+sig)
-add('constructor()','new(strings.Builder)',typed=runtime+'NewStringBuilder(16)')
-add('constructor(capacity: Int)','@Builder($0)',typed=runtime+'NewStringBuilder($0)')
-add('constructor(content: String)','@NewBuilder($0)',typed=runtime+'StringBuilderFrom($0)')
-add('constructor(content: CharSequence)','@NewBuilder($0)',typed=runtime+'StringBuilderFrom($0)')
-add('override val length: Int','@TextSize($0.String())',typed='$0.Len()')
-add('override operator fun get(index: Int): Char','@UnitAt($0.String(), $1)',typed='$0.KCharAt($1)')
-add('operator fun set(index: Int, value: Char): Unit','@SetAt($0, $1, $2)',True,'$0.SetAt($1, $2)')
-add('override fun subSequence(startIndex: Int, endIndex: Int): CharSequence','@Substring($0.String(), $1, $2)',typed='$0.KSubSequence($1, $2)')
+def add(sig,code,stmt=False):
+    target=code.replace('@','`github.com/evil-kt/kgo/rt/strutil`.').replace('$','\\$').replace('"','\\"')
+    tag='@get:' if 'val ' in sig else '@'
+    lines.append('    '+tag+'GoIntrinsic("'+target+'"'+(', statement = true' if stmt else '')+')')
+    lines.append('    public '+sig)
+add('constructor()',runtime+'NewStringBuilder(16)')
+add('constructor(capacity: Int)',runtime+'NewStringBuilder($0)')
+add('constructor(content: String)',runtime+'StringBuilderFrom($0)')
+add('constructor(content: CharSequence)',runtime+'StringBuilderFrom($0)')
+add('override val length: Int','$0.Len()')
+add('override operator fun get(index: Int): Char','$0.KCharAt($1)')
+add('operator fun set(index: Int, value: Char): Unit','$0.SetAt($1, $2)',True)
+add('override fun subSequence(startIndex: Int, endIndex: Int): CharSequence','$0.KSubSequence($1, $2)')
 for k in ['String','String?','CharSequence?','Char','Boolean','Int','Long','Float','Double','Any?','Byte','Short','CharArray']:
     for name in ['append','appendLine']:
         linesig=f'fun {name}(value: {k}): StringBuilder'
         if name=='append' and k in ['Char','CharSequence?']:linesig='override '+linesig
         method='AppendSequence' if k=='CharSequence?' else 'Append'
         line=str(name=='appendLine').lower()
-        add(linesig,'@Append($0, $1, '+line+')',typed=f'$0.{method}($1, {line})')
+        add(linesig,f'$0.{method}($1, {line})')
     method='InsertSequence' if k=='CharSequence?' else 'Insert'
-    add(f'fun insert(index: Int, value: {k}): StringBuilder','@Insert($0, $1, $2)',typed=f'$0.{method}($1, $2)')
+    add(f'fun insert(index: Int, value: {k}): StringBuilder',f'$0.{method}($1, $2)')
 for t in ['CharArray','CharSequence']:
-    add(f'fun appendRange(value: {t}, startIndex: Int, endIndex: Int): StringBuilder','@AppendRange($0, $1, $2, $3)',typed='$0.AppendRange($1, $2, $3)')
-    add(f'fun insertRange(index: Int, value: {t}, startIndex: Int, endIndex: Int): StringBuilder','@InsertRange($0, $1, $2, $3, $4)',typed='$0.InsertRange($1, $2, $3, $4)')
-add('fun appendLine(): StringBuilder','@Append($0, "", true)',typed='$0.Append("", true)')
-add('override fun append(value: CharSequence?, startIndex: Int, endIndex: Int): StringBuilder','@AppendRange($0, $1, $2, $3)',typed='$0.AppendRange($1, $2, $3)')
-add('fun reverse(): StringBuilder','@ReverseBuilder($0)',typed='$0.Reverse()')
-add('fun clear(): StringBuilder','@ClearBuilder($0)',typed='$0.Clear()')
+    add(f'fun appendRange(value: {t}, startIndex: Int, endIndex: Int): StringBuilder','$0.AppendRange($1, $2, $3)')
+    add(f'fun insertRange(index: Int, value: {t}, startIndex: Int, endIndex: Int): StringBuilder','$0.InsertRange($1, $2, $3, $4)')
+add('fun appendLine(): StringBuilder','$0.Append("", true)')
+add('override fun append(value: CharSequence?, startIndex: Int, endIndex: Int): StringBuilder','$0.AppendRange($1, $2, $3)')
+add('fun reverse(): StringBuilder','$0.Reverse()')
+add('fun clear(): StringBuilder','$0.Clear()')
 add('fun capacity(): Int','$0.Cap()')
-add('fun ensureCapacity(minimumCapacity: Int): Unit','@Grow($0, $1)',True,'$0.EnsureCapacity($1)')
-add('fun setLength(newLength: Int): Unit','@BuilderLength($0, $1)',True,'$0.SetLength($1)')
-add('fun trimToSize(): Unit','@TrimBuilder($0)',True,'$0.TrimToSize()')
-add('fun deleteAt(index: Int): StringBuilder','@DeleteAt($0, $1)',typed='$0.DeleteAt($1)')
-add('fun deleteRange(startIndex: Int, endIndex: Int): StringBuilder','@SetRange($0, $1, $2, "")',typed='$0.SetRange($1, $2, "")')
-add('fun setRange(startIndex: Int, endIndex: Int, value: String): StringBuilder','@SetRange($0, $1, $2, $3)',typed='$0.SetRange($1, $2, $3)')
+add('fun ensureCapacity(minimumCapacity: Int): Unit','$0.EnsureCapacity($1)',True)
+add('fun setLength(newLength: Int): Unit','$0.SetLength($1)',True)
+add('fun trimToSize(): Unit','$0.TrimToSize()',True)
+add('fun deleteAt(index: Int): StringBuilder','$0.DeleteAt($1)')
+add('fun deleteRange(startIndex: Int, endIndex: Int): StringBuilder','$0.SetRange($1, $2, "")')
+add('fun setRange(startIndex: Int, endIndex: Int, value: String): StringBuilder','$0.SetRange($1, $2, $3)')
 add('fun substring(startIndex: Int): String','@Suffix($0.String(), $1)')
 add('fun substring(startIndex: Int, endIndex: Int): String','@Substring($0.String(), $1, $2)')
 add('fun toCharArray(destination: CharArray, destinationOffset: Int = 0, startIndex: Int = 0, endIndex: Int = length): Unit','@CharsInto($0.String(), $1, $2, $3, $4)',True)
@@ -63,7 +59,7 @@ add('fun isNotEmpty(): Boolean','$0.Len() != 0')
 for f,idx,back in [('indexOf','0','false'),('lastIndexOf','2147483647','true')]:
     add(f'fun {f}(string: String): Int',f'@Find($0.String(), $1, {idx}, false, {back})')
     add(f'fun {f}(string: String, startIndex: Int): Int',f'@Find($0.String(), $1, $2, false, {back})')
-add('override fun toString(): String','@BuilderText($0)',typed='$0.String()')
+add('override fun toString(): String','$0.String()')
 lines.append('''}
 
 @Suppress("EXTENSION_SHADOWED_BY_MEMBER")
@@ -88,8 +84,3 @@ public inline fun buildString(capacity: Int, builderAction: StringBuilder.() -> 
 }
 ''')
 (root/'StringBuilder.kt').write_text('\n'.join(lines))
-
-native.append(lines[-1])
-folder=Path(__file__).resolve().parents[1]/'kgo/kotlin/text'
-folder.mkdir(parents=True,exist_ok=True)
-(folder/'StringBuilder.kt').write_text('\n'.join(native))

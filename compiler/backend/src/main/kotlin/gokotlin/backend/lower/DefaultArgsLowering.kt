@@ -68,7 +68,7 @@ class DefaultArgsLowering : GoktLowering {
         // expression in a default argument is moved into the caller by
         // this phase, possibly from a generic class constructor. Retarget
         // those returns before they can escape into the caller's body.
-        if (ctx.typedReferences) ReturnableBlocks().lower(module,ctx)
+        ReturnableBlocks().lower(module,ctx)
     }
 
     private class Rewriter(private val file: IrFile, private val ctx: GoktContext, private val helpers: DefaultArgHelpers, start: IrDeclarationParent) : IrElementTransformerVoid() {
@@ -133,7 +133,6 @@ class DefaultArgsLowering : GoktLowering {
         // Substitute both constructor parameters and a generic dispatch
         // receiver before emitting types inside e.g. mutableListOf<V>().
         private fun defaultTypes(call: IrFunctionAccessExpression, callee: IrFunction): Map<IrTypeParameterSymbol, IrType> {
-            if (!ctx.typedReferences) return emptyMap()
             val owner = callee.parent as? IrClass
             val parameters = if (callee is IrConstructor && owner != null)
                 owner.typeParameters + callee.typeParameters else callee.typeParameters

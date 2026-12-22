@@ -61,7 +61,7 @@ Kotlin 代码中显式调用注解构造器，会生成携带类型名和有序�
 ## Go 适配边界
 
 - Kotlin 类实例通常通过指针或接口传递，原生 Go 结构体保留值语义。可写回的嵌套位置由编译器保留求值顺序并逐层写回。
-- Kotlin 的 `Int` 与 `UInt` 在 Go 签名中保留 `int` 和 `uint`。从 Go 写入越过 Kotlin 范围的数值要考虑窄化。Go 的 `int32` 和 `byte` 有单独投影。
+- Kotlin 的 `Int` 与 `UInt` 在 Go 签名中保留 `int` 和 `uint`。直接投影的 Go 标量超过 32 位范围时抛出 `ArithmeticException`。投影为 `Char` 的 `rune` 超过 16 位范围时抛出 `IllegalArgumentException`。Go 的 `int32` 和 `byte` 有单独投影。详见[边界与迁移说明](../docs/dialect-audit.md)。
 - `Array<T>` 在 Kotlin 调用之间传递 `*rt.KArray[T]`，类型投影保留原始数组身份。集合向过大的目标数组复制时，即使 Go 元素为 `int` 或 `string`，第一个多余位置也能记录真正的 `null`。通过可空视图和 `contentToString()` 可观察这个位置。写入 `0` 或 `""` 后会清除标记。
 - [顶层函数的 Go 入口](../compiler/backend/src/main/kotlin/gokotlin/backend/codegen/ArrayBoundary.kt)把直接的泛型数组形参和结果表示成 `[]T`。通常可以共享传入切片的元素。发生类型投影时可能需要复制。原生 `[]int` 或 `[]string` 只能表示具体数值，无法带出额外的空槽标记。经过 Go 的切片边界重新传入时也无法精确保留 Kotlin 对象身份。对象属性、嵌套类型和方法可能直接暴露运行时类型。`IntArray` 等基本类型数组继续使用原生切片。
 - [泛型虚方法](../compiler/kgo/src/main/kotlin/kgo/VirtualSpecialization.kt)按本次编译里调用点的具体类型为整个覆写链生成相同签名，保留动态分派和 `super` 调用。依赖库的协程协议方法保留运行时入口。请勿从 Go 调用编译器产生的特化方法名称，这些名称会随调用点变化。

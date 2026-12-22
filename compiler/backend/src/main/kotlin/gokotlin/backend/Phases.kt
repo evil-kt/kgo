@@ -31,7 +31,7 @@ import org.jetbrains.kotlin.ir.IrBuiltIns
 import org.jetbrains.kotlin.ir.declarations.IrModuleFragment
 
 /** Everything a lowering may need besides the module itself. */
-class GoktContext(val irBuiltIns: IrBuiltIns, val diagnostics: GoktDiagnostics, val typedReferences: Boolean = false)
+class GoktContext(val irBuiltIns: IrBuiltIns, val diagnostics: GoktDiagnostics)
 
 /** One IR -> IR transformation of the gokotlin pipeline (spec 01-pipeline.md#lowering-order). */
 fun interface GoktLowering {
@@ -61,9 +61,7 @@ fun interface GoktLowering {
  * `try` / `catch` / `finally` and `throw` (S4-02) have no pass of their own either: [ExpressionToStatementLowering] gives a `try` expression its result temporary, and IrToGo makes the func literal with `defer` / `recover` and the flags of `return` / `break` / `continue` that leave it (ADR-0008); `FinallyBlocksLowering` of backend.common is not used (Q132).
  * Lambdas and local functions (S1-07/S1-08) need no pass of their own: the IR already has them in place (`IrFunctionExpression`,
  * local `IrSimpleFunction`, `return` with its target), `LocalDeclarationsLowering` / `SharedVariablesLowering` are deliberately not
- * run (Go closures capture by reference). **Constants (S0-09c):** no pass here may fold `Int` with 32-bit semantics, so neither `ConstEvaluationLowering` nor
- * `runConstOptimizations` runs, and the stdlib carries no `@IntrinsicConstEvaluation` (tripwire in `StdlibSources`, run by `:stdlib:checkStdlib`); `const val`
- * values are made 64-bit in the bridge (`IntConstRewriter`, S0-09a) before fir2ir, and `IrToGo` prints an `Int`-typed `Long`-kind `IrConst` as a plain number. **P-150:** [InlinedConstantConditions] right after the inliner decides comparisons, `!`, `&&`, `||` whose constants came in through an inlined parameter (`xs.drop(1)`: no `if 1 < 0`) and drops the decided `when` branches; it compares as `Long` (never 32 bit), folds no arithmetic and leaves the user's own constant conditions alone. The expression pass lowers each literal as a function of its own; IrToGo prints the literals.
+ * run (Go closures capture by reference). K2 folds constant initializers using the declared Kotlin type. **P-150:** [InlinedConstantConditions] right after the inliner decides comparisons, `!`, `&&`, `||` whose constants came in through an inlined parameter (`xs.drop(1)`: no `if 1 < 0`) and drops the decided `when` branches; it compares as `Long` (never 32 bit), folds no arithmetic and leaves the user's own constant conditions alone. The expression pass lowers each literal as a function of its own; IrToGo prints the literals.
  */
 object Phases {
     val lowerings: List<GoktLowering> = listOf(

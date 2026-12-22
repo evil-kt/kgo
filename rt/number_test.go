@@ -90,13 +90,13 @@ func TestNumberConversions(t *testing.T) {
 		{"byte", int8(-1), want{-1, -1, -1, -1, -1, -1}},
 		{"short", int16(300), want{44, 300, 300, 300, 300, 300}},
 		{"int", 70000, want{112, 4464, 70000, 70000, 70000, 70000}},
-		{"long", int64(1) << 40, want{0, 0, 1 << 40, 1 << 40, 1 << 40, 1 << 40}},
-		{"long max", int64(math.MaxInt64), want{-1, -1, math.MaxInt64, math.MaxInt64, float32(math.MaxInt64), float64(math.MaxInt64)}},
+		{"long", int64(1) << 40, want{0, 0, 0, 1 << 40, 1 << 40, 1 << 40}},
+		{"long max", int64(math.MaxInt64), want{-1, -1, -1, math.MaxInt64, float32(math.MaxInt64), float64(math.MaxInt64)}},
 		{"float", float32(-3.5), want{-3, -3, -3, -3, -3.5, -3.5}},
 		{"double", 2.75, want{2, 2, 2, 2, 2.75, 2.75}},
-		{"double through int", 1e10, want{0, -7168, 1e10, 1e10, 1e10, 1e10}},
-		{"double above long", 1e300, want{-1, -1, math.MaxInt64, math.MaxInt64, float32(math.Inf(1)), 1e300}},
-		{"double below long", -1e300, want{0, 0, math.MinInt64, math.MinInt64, float32(math.Inf(-1)), -1e300}},
+		{"double through int", 1e10, want{-1, -1, math.MaxInt32, 1e10, 1e10, 1e10}},
+		{"double above long", 1e300, want{-1, -1, math.MaxInt32, math.MaxInt64, float32(math.Inf(1)), 1e300}},
+		{"double below long", -1e300, want{0, 0, math.MinInt32, math.MinInt64, float32(math.Inf(-1)), -1e300}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

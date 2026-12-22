@@ -1,10 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.goast
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
-import org.junit.jupiter.api.assertThrows
 
 class QuoteTest {
     @Test
@@ -37,10 +39,15 @@ class QuoteTest {
     }
 
     @Test
-    fun loneSurrogateIsDetectedAndRejected() {
-        for (s in listOf("\uD83D", "\uDE00", "a\uDE00\uD83D", "\uD83Dx")) {
+    fun loneSurrogatePreservesItsCodeUnit() {
+        for ((s, bytes) in listOf(
+            "\uD83D" to "\\xed\\xa0\\xbd",
+            "\uDE00" to "\\xed\\xb8\\x80",
+            "a\uDE00\uD83D" to "a\\xed\\xb8\\x80\\xed\\xa0\\xbd",
+            "\uD83Dx" to "\\xed\\xa0\\xbdx",
+        )) {
             assertTrue(BasicLit.hasLoneSurrogate(s), s)
-            assertThrows<IllegalArgumentException> { BasicLit.quote(s) }
+            assertEquals("\"$bytes\"", BasicLit.quote(s))
         }
         assertFalse(BasicLit.hasLoneSurrogate("\uD83D\uDE00"))
         assertFalse(BasicLit.hasLoneSurrogate("plain"))

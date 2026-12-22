@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.frontend
 
 import org.jetbrains.kotlin.descriptors.ClassKind
@@ -87,7 +90,7 @@ internal object PrivateClassClash {
                 FirErrors.REDECLARATION, FirErrors.CLASSIFIER_REDECLARATION, FirErrors.NONE_APPLICABLE ->
                     (params.firstOrNull() as? Collection<*>).orEmpty().any { s -> names(s, ids) || ((s as? Pair<*, *>)?.first?.let { names(it, ids) } == true) }
                 FirErrors.INVISIBLE_REFERENCE, FirErrors.INAPPLICABLE_CANDIDATE -> names(params.firstOrNull(), ids)
-                FirErrors.UNRESOLVED_REFERENCE -> (params.getOrNull(2) as? ConeKotlinType)?.let { mentions(it, ids) } == true
+                FirErrors.UNRESOLVED_REFERENCE -> unresolvedReceiver(params.getOrNull(2))?.let { mentions(it, ids) } == true
                 FirErrors.TYPE_MISMATCH, FirErrors.ARGUMENT_TYPE_MISMATCH, FirErrors.INITIALIZER_TYPE_MISMATCH, FirErrors.RETURN_TYPE_MISMATCH, FirErrors.ASSIGNMENT_TYPE_MISMATCH ->
                     params.any { it is ConeKotlinType && mentions(it, ids) }
                 else -> false

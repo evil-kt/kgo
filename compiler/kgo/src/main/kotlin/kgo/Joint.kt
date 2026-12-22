@@ -32,9 +32,7 @@ private data class UnitSource(val pkg: String, val path: String, val name: Strin
 
 fun main(args: Array<String>) {
     try {
-        gokotlin.backend.TypeMapper.withOrderedCollections {
-            gokotlin.backend.PairResults.withContinuationAbi { compileModule(args) }
-        }
+        compileModule(args)
     } catch (failure: IllegalStateException) {
         System.err.println("KGO_BACKEND: ${failure.message}")
         if (System.getenv("KGO_TRACE") == "1") failure.printStackTrace()
@@ -60,7 +58,7 @@ private fun compileModule(args: Array<String>) {
         for (file in bindings.files) System.err.println(Files.readString(file))
     }
     val fe = FrontendBridge.analyze(sources,
-        FrontendOptions(kotlinIntConstants = true, goReflection = true, root = Path.of(args.first()), stubSources = stubs))
+        FrontendOptions(root = Path.of(args.first()), stubSources = stubs))
     fe.diagnostics.filter { !it.file.orEmpty().startsWith("<stdlib>") || it.severity.name == "ERROR" }
         .forEach { System.err.println(it.render()) }
     if (fe !is FrontendResult.Success) exitProcess(1)
@@ -102,7 +100,7 @@ private fun compileModule(args: Array<String>) {
         GoPackage(u.path, u.name)
     }
     val layouts = ClassSpecialization(fe.userFiles)
-    Phases.run(fe.irModule, GoktContext(fe.irBuiltIns, problems, typedReferences=true)) {
+    Phases.run(fe.irModule, GoktContext(fe.irBuiltIns, problems)) {
         // Inlining can introduce a nested T?. A virtual call may turn R
         // into Unit and remove its physical result. Resolve these forms
         // before expressions are split into statements, so the effect is
@@ -114,11 +112,10 @@ private fun compileModule(args: Array<String>) {
     failIfErrors()
     if (System.getenv("KGO_DUMP_IR") == "1") fe.userFiles.forEach { System.err.println(it.dump()) }
     val testFiles = fe.userFiles.map { it.fileEntry.name }.filterTo(mutableSetOf()) { it.endsWith("_test.kt") }
-    val gen = IrToGo(problems, "main", mapping, testFiles, false, fe.sourceForms, kotlinGo = true, sourceTypes = layouts.sourceTypes)
+    val gen = IrToGo(problems, "main", mapping, testFiles, fe.sourceForms, sourceTypes = layouts.sourceTypes)
     val go = gen.generate(fe.userFiles, libraries)
     failIfErrors()
     check(go.size == sources.size)
-    check(gen.embeds.isEmpty()) { "GoEmbed is not handled by the mixed-package prototype" }
     val usesRuntime = go.any { file -> file.imports.any { it.path == runtimePath } }
     val reserved = gen.packageNames.toMutableSet()
     // Same-package Go globals can be absent from FIR (e.g. private vars).

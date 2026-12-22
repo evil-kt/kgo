@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package rt
 
 import (
@@ -28,8 +31,9 @@ func TestDoubleToLong(t *testing.T) {
 			if got := DoubleToLong(tc.in); got != tc.want {
 				t.Errorf("DoubleToLong(%v) = %d, want %d", tc.in, got, tc.want)
 			}
-			if got := DoubleToInt(tc.in); int64(got) != tc.want {
-				t.Errorf("DoubleToInt(%v) = %d, want %d", tc.in, got, tc.want)
+			want := max(int64(math.MinInt32), min(int64(math.MaxInt32), tc.want))
+			if got := DoubleToInt(tc.in); int64(got) != want {
+				t.Errorf("DoubleToInt(%v) = %d, want %d", tc.in, got, want)
 			}
 		})
 	}

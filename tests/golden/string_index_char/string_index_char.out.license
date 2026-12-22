@@ -1,0 +1,4 @@
+SPDX-License-Identifier: Apache-2.0
+
+string_index_char.out was modified by the kgo contributors.
+Upstream file: tests/golden/string_index_char/string_index_char.out in gokotlin 0.12.0-alpha.

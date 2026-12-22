@@ -40,7 +40,6 @@ internal object CovariantClasses {
 
     fun install(c: IrClass, recv: String, self: GoType.Pointer, host: ClassHost, names: GoNaming,
                 storage: MutableList<Field>, methods: MutableList<GoDecl>) {
-        if (!names.referenceProperties) return
         val fields = fields(c)?.map { checkNotNull(names.field(it)) } ?: return
         val at = host.pos(c)
         val view = GoType.Named(host.importPkg(Templates.RT), "ClassView")

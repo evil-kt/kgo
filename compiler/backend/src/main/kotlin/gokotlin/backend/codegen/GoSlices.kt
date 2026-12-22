@@ -61,6 +61,11 @@ internal class GoSlices(
         val p = host.pos(at)
         val nullable = type.isMarkedNullable()
         val t = item(type)
+        // Check lazily. Go may change a shared slot after the view was made.
+        t?.let(::scalarCheck)?.let { check ->
+            val helper = if (nullable) "NullableCheckedGoSliceList" else "CheckedGoSliceList"
+            return Call(rt(helper, p), listOf(g, rt(check, p)), pos = p)
+        }
         val nested = if (t != null && TypeMapper.isGoSlice(t)) {
             val arg = Ident("row", p)
             val body = box(arg, t, at)
@@ -111,7 +116,10 @@ internal class GoSlices(
             "<get-capacity>" -> if (projected) runtime("GoSliceCapacity") else direct("cap")
             "<get-isNil>" -> if (projected) runtime("GoSliceIsNil") else Binary("==", raw, Ident("nil"), p)
             "isEmpty" -> Binary("==", length(), BasicLit(LitKind.INT, "0", p), p)
-            "get" -> if (projected) method("Get") else runtime("SliceGet")
+            "get" -> if (projected) method("Get") else {
+                val value = runtime("SliceGet")
+                scalarCheck(c.type)?.let { Call(rt(it, p), listOf(value), pos = p) } ?: value
+            }
             "append" -> direct("append")
             "window" -> if (projected) runtime("ProjectedSliceWindow", true) else runtime("SliceWindow")
             "iterator" -> method("Iterator")

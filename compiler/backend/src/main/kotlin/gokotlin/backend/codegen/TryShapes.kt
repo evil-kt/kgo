@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.backend.codegen
 
 import gokotlin.backend.Builtins
@@ -299,7 +302,6 @@ class TryShapes(
     private fun goPackageValue(callee: IrSimpleFunction, stub: GoStub): Boolean {
         val property = callee.correspondingPropertySymbol?.owner ?: return false
         if (property.getter !== callee || property.parent !is IrFile || callee.parameters.isNotEmpty()) return false
-        if (TypeMapper.isMutableList(callee.returnType)) return false
         return stub.nonNull.isEmpty() && stub.returns.size <= 1 && stub.returns.firstOrNull().orEmpty() in SAFE_RESULT_TOKENS
     }
 

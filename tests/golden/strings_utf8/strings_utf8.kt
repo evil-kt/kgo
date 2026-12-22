@@ -1,5 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+import kotlin.go.runes
+import kotlin.go.runeCount
+import kotlin.go.bytes
+
 fun main() {
-    // D7: length and indexing count bytes; runeCount and runes count code points
+    // Kotlin indices use UTF-16. The explicit Go views expose code points and UTF-8 bytes.
     val s = "héllo"
     println(s.length)
     println(s.runeCount())

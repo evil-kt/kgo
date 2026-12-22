@@ -1,5 +1,7 @@
-// Annotation arguments (research row 21) are not part of this case: the backend rejects annotation classes (annotations are not emitted in the POC).
-// Intended D1 semantics (Int = Go int, 64-bit). See docs/research/s0-09-int-folding.md.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+// K2 keeps Int constants and default arguments at 32 bits.
 const val K = 2147483647 + 1
 const val K2 = K - 1
 const val SH = 1 shl 40

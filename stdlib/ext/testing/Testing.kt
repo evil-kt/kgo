@@ -12,7 +12,7 @@
 
 package gokotlin.testing
 
-import go.testing.T
+import go.testing.TPtr as T
 import gokotlin.GoName
 
 /** `rt.Subtest(t, name, f)`: `t.Run(name, func(st *testing.T) { defer rt.TestRecover(st); f(st) })`. */

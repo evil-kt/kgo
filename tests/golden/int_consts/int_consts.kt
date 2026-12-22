@@ -1,4 +1,7 @@
-// S0-09a/c/d: Int constants under D1 (Int = 64-bit Go int), Long-kind constants, MIN/MAX_VALUE.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+// Kotlin Int constants, shifts and limits, with a separate Long control.
 const val MAXI = Int.MAX_VALUE
 const val MINI = Int.MIN_VALUE
 const val NEXT = MAXI - 1

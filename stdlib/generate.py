@@ -46,7 +46,7 @@ def main():
             subprocess.run([sys.executable, "-B", work / "stdlib/generate/unicode_regex.py", args.ucd.resolve()],
                            cwd=work, check=True)
         changed = []
-        for pattern in ("stdlib/src/**/*.kt", "stdlib/kgo/**/*.kt", "rt/**/*_gen.go", "rt/**/*_gen_test.go"):
+        for pattern in ("stdlib/src/**/*.kt", "rt/**/*_gen.go", "rt/**/*_gen_test.go"):
             for file in sorted(work.glob(pattern)):
                 relative = file.relative_to(work)
                 target = ROOT / relative

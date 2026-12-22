@@ -1,6 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.frontend
 
-import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrProperty
 import org.jetbrains.kotlin.ir.expressions.IrConst
@@ -11,7 +13,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import kotlin.io.path.writeText
 
-/** S0-09a/b: 64-bit `Int` constants (D1) and the guard for what the evaluator cannot re-evaluate. Row numbers: docs/research/s0-09-int-folding.md. */
+/** Preserve the constant values and widths computed by K2. */
 class IntConstTest {
     @TempDir
     lateinit var dir: Path
@@ -28,7 +30,7 @@ class IntConstTest {
     }
 
     @Test
-    fun `rows 1 2 4 5 7 16 18 are evaluated with 64-bit Int`() {
+    fun `arithmetic uses 32-bit Int even inside templates`() {
         val c = consts(
             """
             const val K = 2147483647 + 1
@@ -40,17 +42,17 @@ class IntConstTest {
             const val S = "v=${'$'}K"
             """.trimIndent(),
         )
-        assertEquals(2147483648L, c["K"])
-        assertEquals(2147483649L, c["K2"])
-        assertEquals(1099511627776L, c["SH"])
-        assertEquals(2147483648L, c["SH31"])
-        assertEquals(10000000000L, c["MUL"])
-        assertEquals(3000000000L, c["LI"])
-        assertEquals("v=2147483648", c["S"])
+        assertEquals(Int.MIN_VALUE, c["K"])
+        assertEquals(Int.MIN_VALUE + 1, c["K2"])
+        assertEquals(256, c["SH"])
+        assertEquals(Int.MIN_VALUE, c["SH31"])
+        assertEquals(1410065408, c["MUL"])
+        assertEquals(-1294967296, c["LI"])
+        assertEquals("v=-2147483648", c["S"])
     }
 
     @Test
-    fun `operators wrap at 64 bit and in-range constants keep their kind`() {
+    fun `narrowing and unsigned shift preserve Int while Long stays wide`() {
         val c = consts(
             """
             const val A = 9223372036854775807L.toInt() + 1
@@ -61,8 +63,8 @@ class IntConstTest {
             const val G = 1.5 * 2
             """.trimIndent(),
         )
-        assertEquals(Long.MIN_VALUE, c["A"])
-        assertEquals(Long.MAX_VALUE, c["B"])
+        assertEquals(0, c["A"])
+        assertEquals(Int.MAX_VALUE, c["B"])
         assertEquals(3L + 3 + 1 + 7 + 6 + -2, (c["C"] as Number).toLong())
         assertEquals(12000000000L, c["D"])
         assertEquals(5, c["E"]) // unchanged: still an Int-kind constant
@@ -75,29 +77,8 @@ class IntConstTest {
         assertTrue(r is FrontendResult.Success)
     }
 
-    // Each research row wrapped with `1.5.toInt()`, which the evaluator does not know (Double): the guard must report it.
-    private fun guard(decls: String, line: Int, col: Int) {
-        val r = analyze(decls)
-        r as FrontendResult.Failure
-        val d = r.errors.single { it.id == "INT_CONST_64BIT" }
-        assertEquals("c.kt", d.file)
-        assertEquals(line, d.line)
-        assertEquals(col, d.col)
-        assertTrue(d.render().startsWith("c.kt:$line:$col: error: "), d.render())
-    }
-
     @Test
-    fun `fallback guard reports rows 1 4 5 7 16 18 with a source position`() {
-        guard("const val K = 2147483647 + 1 + 1.5.toInt()\n", 1, 15)
-        guard("const val SH = (1 shl 40) + 1.5.toInt()\n", 1, 16)
-        guard("const val SH31 = (1 shl 31) + 1.5.toInt()\n", 1, 18)
-        guard("const val MUL = 100000 * 100000 + 1.5.toInt()\n", 1, 17)
-        guard("const val LI = 3000000000L.toInt() + 1.5.toInt()\n", 1, 16)
-        guard("const val K = 1\nconst val S = \"v=\${K + 1.5.toInt()}\"\n", 2, 20)
-    }
-
-    @Test
-    fun `guard ignores constants without Int calls`() {
+    fun `floating point and string constants keep their kind`() {
         val c = consts("const val X = 1.5 * 2\nconst val S = \"a\" + \"b\"\nconst val B = true && false\nconst val L = 5L\n")
         assertEquals(3.0, c["X"])
         assertEquals("ab", c["S"])

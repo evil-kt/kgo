@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+import kotlin.go.ByteBuilder
+
 // P-333 (MK-02): ByteBuilder is a growable byte buffer over Go's append
 fun main() {
     val b = ByteBuilder(4)

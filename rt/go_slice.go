@@ -7,7 +7,8 @@ type sliceStorage[T any] struct {
 	values []T
 	// Applied only to erased reads. A nested []U needs its own list view,
 	// whereas Kotlin arrays with the same Go storage must stay arrays.
-	box func(T) any
+	box   func(T) any
+	check func(T) T
 }
 
 // Array-returning intrinsics are boxed once by the compiler. Normalize
@@ -38,7 +39,20 @@ func GoSliceList[T any](s []T) *KList[T] {
 	return GoSliceListBy(s, nil)
 }
 func GoSliceListBy[T any](s []T, box func(T) any) *KList[T] {
-	return &KList[T]{backing: &sliceStorage[T]{s, box}}
+	return &KList[T]{backing: &sliceStorage[T]{values: s, box: box}}
+}
+
+// CheckedGoSliceList preserves a native slice's storage and checks each read,
+// including iteration and erased List access. A Go int32 projection does not
+// use the check for rune, despite both having the same underlying Go type.
+func CheckedGoSliceList[T any](s []T, check func(T) T) *KList[T] {
+	return &KList[T]{backing: &sliceStorage[T]{values: s, check: check}}
+}
+func NullableCheckedGoSliceList[T any](s *[]T, check func(T) T) *KList[T] {
+	if s == nil {
+		return nil
+	}
+	return CheckedGoSliceList(*s, check)
 }
 func NullableGoSliceList[T any](s *[]T, box func(T) any) *KList[T] {
 	if s == nil {
@@ -47,8 +61,14 @@ func NullableGoSliceList[T any](s *[]T, box func(T) any) *KList[T] {
 	return GoSliceListBy(*s, box)
 }
 
-func (s *sliceStorage[T]) Len() int         { return len(s.values) }
-func (s *sliceStorage[T]) Get(i int) T      { return SliceGet(s.values, i) }
+func (s *sliceStorage[T]) Len() int { return len(s.values) }
+func (s *sliceStorage[T]) Get(i int) T {
+	v := SliceGet(s.values, i)
+	if s.check != nil {
+		return s.check(v)
+	}
+	return v
+}
 func (s *sliceStorage[T]) Revision() uint64 { return 0 }
 func (s *sliceStorage[T]) Set(int, T) T     { panic(NewUnsupportedOperationException(nil, nil)) }
 func (s *sliceStorage[T]) Insert(int, T)    { panic(NewUnsupportedOperationException(nil, nil)) }
@@ -100,7 +120,9 @@ func (s *sliceStorage[T]) nativeSlice() any   { return s.values }
 func (s *sliceStorage[T]) nilSlice() bool     { return s.values == nil }
 func (s *sliceStorage[T]) sliceCapacity() int { return cap(s.values) }
 func (s *sliceStorage[T]) window(low, high int) any {
-	return GoSliceListBy(SliceWindow(s.values, low, high), s.box)
+	view := *s
+	view.values = SliceWindow(s.values, low, high)
+	return &KList[T]{backing: &view}
 }
 func (l *KList[T]) sliceHeader() sliceHeader {
 	if s, ok := l.backing.(*sliceStorage[T]); ok {

@@ -1,6 +1,12 @@
-@file:Suppress("NOTHING_TO_INLINE")
+@file:Suppress("NON_MEMBER_FUNCTION_NO_BODY")
 package kotlin.collections
 
-// Hook points for targets with a distinct build phase.
-@PublishedApi internal inline fun <B> startBuilding(value: B): B = value
-@PublishedApi internal inline fun <B> finishBuilding(value: B): B = value
+import gokotlin.internal.GoIntrinsic
+
+@PublishedApi
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.StartBuilding(\$0)")
+internal fun <B> startBuilding(value: B): B
+
+@PublishedApi
+@GoIntrinsic("`github.com/evil-kt/kgo/rt`.FinishBuilding(\$0)")
+internal fun <B> finishBuilding(value: B): B

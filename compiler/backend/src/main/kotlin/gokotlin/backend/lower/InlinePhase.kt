@@ -105,7 +105,7 @@ class InlinePhase(private val userOnly: Boolean = false) : GoktLowering {
         // 2.4 emits classic property references, 2.5 FIR usually emits the
         // typed adapters already. Normalize after lambda inlining so SAM
         // conversions and inline return targets remain untouched.
-        if (ctx.typedReferences && !userOnly) {
+        if (!userOnly) {
             val references=org.jetbrains.kotlin.backend.common.lower.UpgradeCallableReferences(lowering, false)
             files.filter(UserCode::isUser).forEach { upgradeReferences(it, references) }
         }

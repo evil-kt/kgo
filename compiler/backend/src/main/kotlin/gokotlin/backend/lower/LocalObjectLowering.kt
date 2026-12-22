@@ -46,7 +46,7 @@ class LocalObjectLowering : GoktLowering {
                     c.name = Name.identifier(base + "Obj" + counters.merge(base, 1, Int::plus))
                     c.origin = GoktOrigins.ANONYMOUS_OBJECT
                     lifted += c
-                    return if (ctx.typedReferences) generics.bind(c, call) else call
+                    return generics.bind(c, call)
                 }
 
                 override fun visitSimpleFunction(declaration: IrSimpleFunction): IrStatement = named(declaration.name.asString()) { super.visitSimpleFunction(declaration) }

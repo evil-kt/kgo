@@ -10,8 +10,7 @@ import kotlin.contracts.*
 import gokotlin.internal.GoIntrinsic
 import kotlin.collections.panicEmptyCollection
 
-// Public Kotlin offsets are UTF-16 code units. Explicit byte/rune views
-// remain available to Go-facing callers.
+// All public Kotlin offsets use UTF-16 code units. Go-specific views live in kotlin.go.
 
 @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.UTF8Text(\$0, false)")
 public fun String(bytes: ByteArray): String
@@ -140,15 +139,6 @@ public fun String.isNotEmpty(): Boolean
 
 @GoIntrinsic("`github.com/evil-kt/kgo/rt`.StringUnits(\$0)")
 public fun String.toCharArray(): CharArray
-
-@GoIntrinsic("[]rune(\$0)")
-public fun String.runes(): List<Char>
-
-@GoIntrinsic("`unicode/utf8`.RuneCountInString(\$0)")
-public fun String.runeCount(): Int
-
-@GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.Bytes(\$0)")
-public fun String.bytes(): List<Byte>
 
 /** A decimal `Int`; a bad input throws Kotlin's `NumberFormatException` (S4-08). */
 @GoIntrinsic("*`github.com/evil-kt/kgo/rt/strutil`.ParseInt[int](\$0, 10, 32, true)")
@@ -379,14 +369,6 @@ public fun Char.isUpperCase(): Boolean
 
 @GoIntrinsic("`github.com/evil-kt/kgo/rt/strutil`.IsLowerCase(\$0)")
 public fun Char.isLowerCase(): Boolean
-
-/**
- * The UTF-8 bytes of the string as a [ByteArray] **without a copy** (P-333, MK-01, ADR-0053): Go's `unsafe.Slice(unsafe.StringData(s), len(s))`. The bytes are the memory
- * of the string, which is read-only (a literal lives in read-only data): **never write to the array**, and do not hand it to code that does. Read-only uses (`bytes.equal`,
- * a parser reading `source[i]`, `w.write(s.unsafeBytes())`) save the copy of [encodeToByteArray]. Not Kotlin.
- */
-@GoIntrinsic("`github.com/evil-kt/kgo/rt`.UnsafeBytes(\$0)")
-public fun String.unsafeBytes(): ByteArray
 
 public inline fun Char.isHighSurrogate(): Boolean = code >= 55296 && code <= 56319
 public inline fun Char.isLowSurrogate(): Boolean = code >= 56320 && code <= 57343

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.frontend
 
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -134,6 +137,40 @@ class DestructuringCascadeTest {
             """,
         )
         assertEquals(listOf("2:38 UNRESOLVED_REFERENCE 'withCancel'", "6:5 UNRESOLVED_REFERENCE 'cancel'", "7:5 UNRESOLVED_REFERENCE 'ctx'"), got)
+    }
+
+    @Test
+    fun `a member on a shadowing receiver keeps its own error`() {
+        val got = errors(
+            """
+            fun main() {
+                val (ctx, cancel) = background().withCancel()
+                ctx.err()
+                if (true) {
+                    val ctx = "a different receiver"
+                    ctx.err()
+                }
+            }
+            """,
+        )
+        assertEquals(listOf("2:38 UNRESOLVED_REFERENCE 'withCancel'", "6:13 UNRESOLVED_REFERENCE 'err'"), got)
+    }
+
+    @Test
+    fun `ambiguous components on a resolved receiver stay`() {
+        val got = errors(
+            """
+            interface A
+            interface B
+            class Both : A, B
+            operator fun A.component1() = 1
+            operator fun B.component1() = 2
+            fun main() {
+                val (item) = Both()
+            }
+            """,
+        )
+        assertEquals(listOf("COMPONENT_FUNCTION_AMBIGUITY"), got.map { it.substringAfter(' ').substringBefore(' ') })
     }
 
     @Test

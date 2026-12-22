@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.frontend
 
 import org.jetbrains.kotlin.KtNodeTypes
@@ -258,7 +261,7 @@ internal object ImportDiagnostics {
                 val qualified = tree?.afterQualifier?.get(rangeOf(d))
                 if (qualified != null && session != null) runCatching { qualifierType(session, qualified, name) }.getOrNull()?.let { return it }
                 // the message names the receiver only when its type has no error (`FirDiagnosticRenderers.FOR_OPTIONAL_RECEIVER`)
-                val receiver = (params.getOrNull(2) as? ConeKotlinType)?.takeIf { !it.hasError() }
+                val receiver = unresolvedReceiver(params.getOrNull(2))?.takeIf { !it.hasError() }
                 if (receiver != null) {
                     val classId = (receiver as? ConeClassLikeType)?.lookupTag?.classId ?: return null
                     val cls = classId.shortClassName.asString()

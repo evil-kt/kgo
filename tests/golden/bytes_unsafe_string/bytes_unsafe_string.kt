@@ -1,3 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+import kotlin.go.unsafeBytes
+
 // P-333 (MK-01): a read-only ByteArray <-> String conversion without a copy (unsafe.String / unsafe.Slice), explicitly named
 import go.bytes.equal
 

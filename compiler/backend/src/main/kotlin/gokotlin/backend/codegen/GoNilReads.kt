@@ -429,8 +429,8 @@ class GoNilReads(files: List<IrFile>) {
             TypeMapper.isReferenceArray(t) -> "OrEmptyArray"
             TypeMapper.isObjectList(t) -> "OrEmptyList"
             TypeMapper.isAbstractCollection(t) -> "OrEmptyCollection"
-            TypeMapper.usesReferenceCollections() && TypeMapper.isSet(t) -> "OrEmptySet"
-            TypeMapper.usesReferenceCollections() && TypeMapper.isMap(t) -> "OrEmptyTable"
+            TypeMapper.isSet(t) -> "OrEmptySet"
+            TypeMapper.isMap(t) -> "OrEmptyTable"
             isMap(t) -> "OrEmptyMap"
             else -> "OrEmpty"
         }

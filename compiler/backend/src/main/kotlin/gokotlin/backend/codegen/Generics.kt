@@ -31,22 +31,22 @@ import org.jetbrains.kotlin.ir.util.substitute
 class Generics(private val host: ClassHost, private val names: GoNaming) {
     /** The Go type parameter list of [owner]; null after a diagnostic. */
     fun typeParams(owner: IrTypeParametersContainer, at: org.jetbrains.kotlin.ir.IrElement): List<TypeParam>? =
-        owner.typeParameters.mapIndexed { i, tp -> TypeParam(names.typeParam(tp), constraint(tp, at, i in TypeMapper.keyUses(owner)) ?: return null) }
+        owner.typeParameters.map { tp -> TypeParam(names.typeParam(tp), constraint(tp, at) ?: return null) }
 
     /** The type parameters of [owner] as Go types, the arguments of its own instantiation (`Box[T]` inside `Box`). */
     fun selfArguments(owner: IrTypeParametersContainer): List<GoType> = owner.typeParameters.map { GoType.Named(null, names.typeParam(it)) }
 
-    private fun constraint(tp: IrTypeParameter, at: org.jetbrains.kotlin.ir.IrElement, key: Boolean = false): GoType? {
+    private fun constraint(tp: IrTypeParameter, at: org.jetbrains.kotlin.ir.IrElement): GoType? {
         val mapped = ArrayList<GoType>()
         for (b in tp.superTypes) {
             val fq = b.classFqName?.asString()
             if (fq == "kotlin.Any" || fq == "kotlin.Comparable" || TypeMapper.isTypeParam(b)) continue
-            if (names.referenceProperties && TypeMapper.isIterator(b) &&
+            if (TypeMapper.isIterator(b) &&
                 (b as? IrSimpleType)?.arguments?.singleOrNull() is org.jetbrains.kotlin.ir.types.IrStarProjection) {
                 mapped += GoType.Named(host.importPkg(Templates.RT), "IteratorLike")
                 continue
             }
-            if (names.referenceProperties && (TypeMapper.isException(b) || TypeMapper.isIterable(b) || TypeMapper.isIterator(b) ||
+            if ((TypeMapper.isException(b) || TypeMapper.isIterable(b) || TypeMapper.isIterator(b) ||
                     TypeMapper.isAbstractCollection(b))) {
                 mapped += host.goType(tp,b) ?: return null
                 continue
@@ -59,8 +59,6 @@ class Generics(private val host: ClassHost, private val names: GoNaming) {
             }
             mapped += host.goType(tp, b) ?: return null
         }
-        // a type parameter that is a map key or set element must be comparable (P-129, Q219)
-        if (key && !names.referenceProperties) mapped += GoType.Named(null, "comparable")
         return when (mapped.size) {
             0 -> GoType.Any()
             1 -> mapped[0]

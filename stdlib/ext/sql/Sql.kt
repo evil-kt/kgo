@@ -1,4 +1,7 @@
 // gokt-ext-go: database/sql context errors
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-280: `transaction { }` on DB, ctx form with TxOptions on DB and Conn: `defer tx.Rollback()` after Begin, `tx.Commit()` checked, no done flag.
 // P-279 (ADR-0038, spec 08 section 1): reads over `database/sql`. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go of its own.
@@ -11,6 +14,11 @@ package gokotlin.sql
 
 import go.context.Context
 import go.database.sql.*
+import go.database.sql.ConnPtr as Conn
+import go.database.sql.TxOptionsPtr as TxOptions
+import go.database.sql.TxPtr as Tx
+import go.database.sql.RowsPtr as Rows
+import go.database.sql.DBPtr as DB
 import go.errors.`is`
 
 /** `errors.Is(this, sql.ErrNoRows)`: true for the error [queryFirst] throws when there is no row (and for a `QueryRow(..).Scan(..)` that found none). */
@@ -20,7 +28,7 @@ inline val GoError.isNoRows: Boolean get() = `is`(this, errNoRows)
 
 /** Runs the query and maps every row with [mapRow] (`rows.Scan(&a, &b)`); closes the rows and throws `rows.Err()`. Streaming without a list: [forEachRow]. */
 inline fun <T> DB.queryAll(sql: String, vararg args: Any?, mapRow: Rows.() -> T): List<T> {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     val out = mutableListOf<T>()
     return try {
         while (rows.next()) out.add(rows.mapRow())
@@ -33,7 +41,7 @@ inline fun <T> DB.queryAll(sql: String, vararg args: Any?, mapRow: Rows.() -> T)
 
 /** Maps the first row, or returns null when there is none (a normal absence, never a failure); the other rows are not read. */
 inline fun <T : Any> DB.queryFirstOrNull(sql: String, vararg args: Any?, mapRow: Rows.() -> T): T? {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -48,7 +56,7 @@ inline fun <T : Any> DB.queryFirstOrNull(sql: String, vararg args: Any?, mapRow:
 
 /** Maps the first row; throws the Go `sql.ErrNoRows` (`e.isNoRows` is true) when there is none. */
 inline fun <T : Any> DB.queryFirst(sql: String, vararg args: Any?, mapRow: Rows.() -> T): T {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -63,7 +71,7 @@ inline fun <T : Any> DB.queryFirst(sql: String, vararg args: Any?, mapRow: Rows.
 
 /** Calls [onRow] for every row while the rows are open (streaming, no list); closes the rows and throws `rows.Err()`. */
 inline fun DB.forEachRow(sql: String, vararg args: Any?, onRow: Rows.() -> Unit) {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     try {
         while (rows.next()) rows.onRow()
         gokotlin.internal.checkGoError(rows.err())
@@ -76,7 +84,7 @@ inline fun DB.forEachRow(sql: String, vararg args: Any?, onRow: Rows.() -> Unit)
 
 /** ctx-form: `QueryContext`. Runs the query and maps every row with [mapRow] (`rows.Scan(&a, &b)`); closes the rows and throws `rows.Err()`. Streaming without a list: [forEachRow]. */
 inline fun <T> DB.queryAll(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): List<T> {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     val out = mutableListOf<T>()
     return try {
         while (rows.next()) out.add(rows.mapRow())
@@ -89,7 +97,7 @@ inline fun <T> DB.queryAll(ctx: Context, sql: String, vararg args: Any?, mapRow:
 
 /** ctx-form: `QueryContext`. Maps the first row, or returns null when there is none (a normal absence, never a failure); the other rows are not read. */
 inline fun <T : Any> DB.queryFirstOrNull(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): T? {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -104,7 +112,7 @@ inline fun <T : Any> DB.queryFirstOrNull(ctx: Context, sql: String, vararg args:
 
 /** ctx-form: `QueryContext`. Maps the first row; throws the Go `sql.ErrNoRows` (`e.isNoRows` is true) when there is none. */
 inline fun <T : Any> DB.queryFirst(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): T {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -119,7 +127,7 @@ inline fun <T : Any> DB.queryFirst(ctx: Context, sql: String, vararg args: Any?,
 
 /** ctx-form: `QueryContext`. Calls [onRow] for every row while the rows are open (streaming, no list); closes the rows and throws `rows.Err()`. */
 inline fun DB.forEachRow(ctx: Context, sql: String, vararg args: Any?, onRow: Rows.() -> Unit) {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     try {
         while (rows.next()) rows.onRow()
         gokotlin.internal.checkGoError(rows.err())
@@ -131,17 +139,17 @@ inline fun DB.forEachRow(ctx: Context, sql: String, vararg args: Any?, onRow: Ro
 /** `QueryRow(sql, args...).Scan(&v)`: the single value of the first row (`queryValue<Long>("select count(*) from t")`); [T] is a Go scannable type (numbers, `String`, `Boolean`, `ByteArray`, `Time`), nullable for a column that may be NULL (`queryValue<Long?>`: a NULL into a non-null `T` is a scan error, a `GoError`). Throws the Go `sql.ErrNoRows` (`e.isNoRows`) when there is no row. A class `T` is rejected: scan with [queryFirst]. */
 inline fun <reified T> DB.queryValue(sql: String, vararg args: Any?): T {
     var v = zeroValue<T>()
-    queryRow(sql, *args).scan(ptr(v))
+    queryRow(sql, *args).scanOrThrow(ptr(v))
     return v
 }
 
 /** The single value of the first row like [queryValue], or null when there is no row (no `catch` of `ErrNoRows`: the rows are read as in [queryFirstOrNull]); a NULL value is a scan error, use `queryValue<T?>` to tell the two apart. */
 inline fun <reified T : Any> DB.queryValueOrNull(sql: String, vararg args: Any?): T? {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     return try {
         if (rows.next()) {
             var v = zeroValue<T>()
-            rows.scan(ptr(v))
+            rows.scanOrThrow(ptr(v))
             v
         } else {
             gokotlin.internal.checkGoError(rows.err())
@@ -155,17 +163,17 @@ inline fun <reified T : Any> DB.queryValueOrNull(sql: String, vararg args: Any?)
 /** ctx-form: `QueryRowContext`. `QueryRow(sql, args...).Scan(&v)`: the single value of the first row (`queryValue<Long>("select count(*) from t")`); [T] is a Go scannable type (numbers, `String`, `Boolean`, `ByteArray`, `Time`), nullable for a column that may be NULL (`queryValue<Long?>`: a NULL into a non-null `T` is a scan error, a `GoError`). Throws the Go `sql.ErrNoRows` (`e.isNoRows`) when there is no row. A class `T` is rejected: scan with [queryFirst]. */
 inline fun <reified T> DB.queryValue(ctx: Context, sql: String, vararg args: Any?): T {
     var v = zeroValue<T>()
-    queryRowContext(ctx, sql, *args).scan(ptr(v))
+    queryRowContext(ctx, sql, *args).scanOrThrow(ptr(v))
     return v
 }
 
 /** ctx-form: `QueryContext`. The single value of the first row like [queryValue], or null when there is no row (no `catch` of `ErrNoRows`: the rows are read as in [queryFirstOrNull]); a NULL value is a scan error, use `queryValue<T?>` to tell the two apart. */
 inline fun <reified T : Any> DB.queryValueOrNull(ctx: Context, sql: String, vararg args: Any?): T? {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             var v = zeroValue<T>()
-            rows.scan(ptr(v))
+            rows.scanOrThrow(ptr(v))
             v
         } else {
             gokotlin.internal.checkGoError(rows.err())
@@ -180,7 +188,7 @@ inline fun <reified T : Any> DB.queryValueOrNull(ctx: Context, sql: String, vara
 
 /** Runs the query and maps every row with [mapRow] (`rows.Scan(&a, &b)`); closes the rows and throws `rows.Err()`. Streaming without a list: [forEachRow]. */
 inline fun <T> Tx.queryAll(sql: String, vararg args: Any?, mapRow: Rows.() -> T): List<T> {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     val out = mutableListOf<T>()
     return try {
         while (rows.next()) out.add(rows.mapRow())
@@ -193,7 +201,7 @@ inline fun <T> Tx.queryAll(sql: String, vararg args: Any?, mapRow: Rows.() -> T)
 
 /** Maps the first row, or returns null when there is none (a normal absence, never a failure); the other rows are not read. */
 inline fun <T : Any> Tx.queryFirstOrNull(sql: String, vararg args: Any?, mapRow: Rows.() -> T): T? {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -208,7 +216,7 @@ inline fun <T : Any> Tx.queryFirstOrNull(sql: String, vararg args: Any?, mapRow:
 
 /** Maps the first row; throws the Go `sql.ErrNoRows` (`e.isNoRows` is true) when there is none. */
 inline fun <T : Any> Tx.queryFirst(sql: String, vararg args: Any?, mapRow: Rows.() -> T): T {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -223,7 +231,7 @@ inline fun <T : Any> Tx.queryFirst(sql: String, vararg args: Any?, mapRow: Rows.
 
 /** Calls [onRow] for every row while the rows are open (streaming, no list); closes the rows and throws `rows.Err()`. */
 inline fun Tx.forEachRow(sql: String, vararg args: Any?, onRow: Rows.() -> Unit) {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     try {
         while (rows.next()) rows.onRow()
         gokotlin.internal.checkGoError(rows.err())
@@ -236,7 +244,7 @@ inline fun Tx.forEachRow(sql: String, vararg args: Any?, onRow: Rows.() -> Unit)
 
 /** ctx-form: `QueryContext`. Runs the query and maps every row with [mapRow] (`rows.Scan(&a, &b)`); closes the rows and throws `rows.Err()`. Streaming without a list: [forEachRow]. */
 inline fun <T> Tx.queryAll(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): List<T> {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     val out = mutableListOf<T>()
     return try {
         while (rows.next()) out.add(rows.mapRow())
@@ -249,7 +257,7 @@ inline fun <T> Tx.queryAll(ctx: Context, sql: String, vararg args: Any?, mapRow:
 
 /** ctx-form: `QueryContext`. Maps the first row, or returns null when there is none (a normal absence, never a failure); the other rows are not read. */
 inline fun <T : Any> Tx.queryFirstOrNull(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): T? {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -264,7 +272,7 @@ inline fun <T : Any> Tx.queryFirstOrNull(ctx: Context, sql: String, vararg args:
 
 /** ctx-form: `QueryContext`. Maps the first row; throws the Go `sql.ErrNoRows` (`e.isNoRows` is true) when there is none. */
 inline fun <T : Any> Tx.queryFirst(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): T {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -279,7 +287,7 @@ inline fun <T : Any> Tx.queryFirst(ctx: Context, sql: String, vararg args: Any?,
 
 /** ctx-form: `QueryContext`. Calls [onRow] for every row while the rows are open (streaming, no list); closes the rows and throws `rows.Err()`. */
 inline fun Tx.forEachRow(ctx: Context, sql: String, vararg args: Any?, onRow: Rows.() -> Unit) {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     try {
         while (rows.next()) rows.onRow()
         gokotlin.internal.checkGoError(rows.err())
@@ -291,17 +299,17 @@ inline fun Tx.forEachRow(ctx: Context, sql: String, vararg args: Any?, onRow: Ro
 /** `QueryRow(sql, args...).Scan(&v)`: the single value of the first row (`queryValue<Long>("select count(*) from t")`); [T] is a Go scannable type (numbers, `String`, `Boolean`, `ByteArray`, `Time`), nullable for a column that may be NULL (`queryValue<Long?>`: a NULL into a non-null `T` is a scan error, a `GoError`). Throws the Go `sql.ErrNoRows` (`e.isNoRows`) when there is no row. A class `T` is rejected: scan with [queryFirst]. */
 inline fun <reified T> Tx.queryValue(sql: String, vararg args: Any?): T {
     var v = zeroValue<T>()
-    queryRow(sql, *args).scan(ptr(v))
+    queryRow(sql, *args).scanOrThrow(ptr(v))
     return v
 }
 
 /** The single value of the first row like [queryValue], or null when there is no row (no `catch` of `ErrNoRows`: the rows are read as in [queryFirstOrNull]); a NULL value is a scan error, use `queryValue<T?>` to tell the two apart. */
 inline fun <reified T : Any> Tx.queryValueOrNull(sql: String, vararg args: Any?): T? {
-    val rows = query(sql, *args)
+    val rows = queryOrThrow(sql, *args)
     return try {
         if (rows.next()) {
             var v = zeroValue<T>()
-            rows.scan(ptr(v))
+            rows.scanOrThrow(ptr(v))
             v
         } else {
             gokotlin.internal.checkGoError(rows.err())
@@ -315,17 +323,17 @@ inline fun <reified T : Any> Tx.queryValueOrNull(sql: String, vararg args: Any?)
 /** ctx-form: `QueryRowContext`. `QueryRow(sql, args...).Scan(&v)`: the single value of the first row (`queryValue<Long>("select count(*) from t")`); [T] is a Go scannable type (numbers, `String`, `Boolean`, `ByteArray`, `Time`), nullable for a column that may be NULL (`queryValue<Long?>`: a NULL into a non-null `T` is a scan error, a `GoError`). Throws the Go `sql.ErrNoRows` (`e.isNoRows`) when there is no row. A class `T` is rejected: scan with [queryFirst]. */
 inline fun <reified T> Tx.queryValue(ctx: Context, sql: String, vararg args: Any?): T {
     var v = zeroValue<T>()
-    queryRowContext(ctx, sql, *args).scan(ptr(v))
+    queryRowContext(ctx, sql, *args).scanOrThrow(ptr(v))
     return v
 }
 
 /** ctx-form: `QueryContext`. The single value of the first row like [queryValue], or null when there is no row (no `catch` of `ErrNoRows`: the rows are read as in [queryFirstOrNull]); a NULL value is a scan error, use `queryValue<T?>` to tell the two apart. */
 inline fun <reified T : Any> Tx.queryValueOrNull(ctx: Context, sql: String, vararg args: Any?): T? {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             var v = zeroValue<T>()
-            rows.scan(ptr(v))
+            rows.scanOrThrow(ptr(v))
             v
         } else {
             gokotlin.internal.checkGoError(rows.err())
@@ -340,7 +348,7 @@ inline fun <reified T : Any> Tx.queryValueOrNull(ctx: Context, sql: String, vara
 
 /** ctx-form: `QueryContext`. Runs the query and maps every row with [mapRow] (`rows.Scan(&a, &b)`); closes the rows and throws `rows.Err()`. Streaming without a list: [forEachRow]. */
 inline fun <T> Conn.queryAll(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): List<T> {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     val out = mutableListOf<T>()
     return try {
         while (rows.next()) out.add(rows.mapRow())
@@ -353,7 +361,7 @@ inline fun <T> Conn.queryAll(ctx: Context, sql: String, vararg args: Any?, mapRo
 
 /** ctx-form: `QueryContext`. Maps the first row, or returns null when there is none (a normal absence, never a failure); the other rows are not read. */
 inline fun <T : Any> Conn.queryFirstOrNull(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): T? {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -368,7 +376,7 @@ inline fun <T : Any> Conn.queryFirstOrNull(ctx: Context, sql: String, vararg arg
 
 /** ctx-form: `QueryContext`. Maps the first row; throws the Go `sql.ErrNoRows` (`e.isNoRows` is true) when there is none. */
 inline fun <T : Any> Conn.queryFirst(ctx: Context, sql: String, vararg args: Any?, mapRow: Rows.() -> T): T {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             rows.mapRow()
@@ -383,7 +391,7 @@ inline fun <T : Any> Conn.queryFirst(ctx: Context, sql: String, vararg args: Any
 
 /** ctx-form: `QueryContext`. Calls [onRow] for every row while the rows are open (streaming, no list); closes the rows and throws `rows.Err()`. */
 inline fun Conn.forEachRow(ctx: Context, sql: String, vararg args: Any?, onRow: Rows.() -> Unit) {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     try {
         while (rows.next()) rows.onRow()
         gokotlin.internal.checkGoError(rows.err())
@@ -395,17 +403,17 @@ inline fun Conn.forEachRow(ctx: Context, sql: String, vararg args: Any?, onRow: 
 /** ctx-form: `QueryRowContext`. `QueryRow(sql, args...).Scan(&v)`: the single value of the first row (`queryValue<Long>("select count(*) from t")`); [T] is a Go scannable type (numbers, `String`, `Boolean`, `ByteArray`, `Time`), nullable for a column that may be NULL (`queryValue<Long?>`: a NULL into a non-null `T` is a scan error, a `GoError`). Throws the Go `sql.ErrNoRows` (`e.isNoRows`) when there is no row. A class `T` is rejected: scan with [queryFirst]. */
 inline fun <reified T> Conn.queryValue(ctx: Context, sql: String, vararg args: Any?): T {
     var v = zeroValue<T>()
-    queryRowContext(ctx, sql, *args).scan(ptr(v))
+    queryRowContext(ctx, sql, *args).scanOrThrow(ptr(v))
     return v
 }
 
 /** ctx-form: `QueryContext`. The single value of the first row like [queryValue], or null when there is no row (no `catch` of `ErrNoRows`: the rows are read as in [queryFirstOrNull]); a NULL value is a scan error, use `queryValue<T?>` to tell the two apart. */
 inline fun <reified T : Any> Conn.queryValueOrNull(ctx: Context, sql: String, vararg args: Any?): T? {
-    val rows = queryContext(ctx, sql, *args)
+    val rows = queryContextOrThrow(ctx, sql, *args)
     return try {
         if (rows.next()) {
             var v = zeroValue<T>()
-            rows.scan(ptr(v))
+            rows.scanOrThrow(ptr(v))
             v
         } else {
             gokotlin.internal.checkGoError(rows.err())
@@ -420,10 +428,10 @@ inline fun <reified T : Any> Conn.queryValueOrNull(ctx: Context, sql: String, va
 
 /** `Begin()`. Runs [block] in a transaction: commits when it ends normally; rolls back on an exception, a non-local `return` out of the block and a failed commit. The rollback is a release (its error is dropped, `ErrTxDone` after a commit). */
 inline fun <T> DB.transaction(block: Tx.() -> T): T {
-    val tx = begin()
+    val tx = beginOrThrow()
     return try {
         val result = tx.block()
-        tx.commit()
+        tx.commitOrThrow()
         result
     } finally {
         tx.rollbackResult()
@@ -432,10 +440,10 @@ inline fun <T> DB.transaction(block: Tx.() -> T): T {
 
 /** ctx-form without options: `BeginTx(ctx, nil)` (a separate overload, so no default-argument temporary is generated). Otherwise as [transaction] with [TxOptions]. */
 inline fun <T> DB.transaction(ctx: Context, block: Tx.() -> T): T {
-    val tx = beginTx(ctx, null)
+    val tx = beginTxOrThrow(ctx, null)
     return try {
         val result = tx.block()
-        tx.commit()
+        tx.commitOrThrow()
         result
     } finally {
         tx.rollbackResult()
@@ -444,10 +452,10 @@ inline fun <T> DB.transaction(ctx: Context, block: Tx.() -> T): T {
 
 /** ctx-form: `BeginTx(ctx, opts)`. Runs [block] in a transaction: commits when it ends normally; rolls back on an exception, a non-local `return` out of the block and a failed commit. The rollback is a release (its error is dropped, `ErrTxDone` after a commit). */
 inline fun <T> DB.transaction(ctx: Context, opts: TxOptions?, block: Tx.() -> T): T {
-    val tx = beginTx(ctx, opts)
+    val tx = beginTxOrThrow(ctx, opts)
     return try {
         val result = tx.block()
-        tx.commit()
+        tx.commitOrThrow()
         result
     } finally {
         tx.rollbackResult()
@@ -456,10 +464,10 @@ inline fun <T> DB.transaction(ctx: Context, opts: TxOptions?, block: Tx.() -> T)
 
 /** ctx-form without options: `BeginTx(ctx, nil)` (a separate overload, so no default-argument temporary is generated). Otherwise as [transaction] with [TxOptions]. */
 inline fun <T> Conn.transaction(ctx: Context, block: Tx.() -> T): T {
-    val tx = beginTx(ctx, null)
+    val tx = beginTxOrThrow(ctx, null)
     return try {
         val result = tx.block()
-        tx.commit()
+        tx.commitOrThrow()
         result
     } finally {
         tx.rollbackResult()
@@ -468,10 +476,10 @@ inline fun <T> Conn.transaction(ctx: Context, block: Tx.() -> T): T {
 
 /** ctx-form: `BeginTx(ctx, opts)`. Runs [block] in a transaction: commits when it ends normally; rolls back on an exception, a non-local `return` out of the block and a failed commit. The rollback is a release (its error is dropped, `ErrTxDone` after a commit). */
 inline fun <T> Conn.transaction(ctx: Context, opts: TxOptions?, block: Tx.() -> T): T {
-    val tx = beginTx(ctx, opts)
+    val tx = beginTxOrThrow(ctx, opts)
     return try {
         val result = tx.block()
-        tx.commit()
+        tx.commitOrThrow()
         result
     } finally {
         tx.rollbackResult()

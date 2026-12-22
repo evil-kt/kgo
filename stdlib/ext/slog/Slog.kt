@@ -1,4 +1,7 @@
 // gokt-ext-go: log/slog io context time
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-283 (ADR-0038, spec 08 section 4): a small `log/slog` helper package. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go of its own.
 // `jsonLogger(w) { level = LevelDebug }` / `textLogger(w) { }` build `slog.New(slog.NewJSONHandler(w, opts))` with the bound `slog.HandlerOptions` as receiver; `attr(key, v)` is one name for the
@@ -12,9 +15,9 @@ import go.context.Context
 import go.context.background
 import go.io.Writer
 import go.log.slog.Attr
-import go.log.slog.HandlerOptions
+import go.log.slog.HandlerOptionsPtr as HandlerOptions
 import go.log.slog.Level
-import go.log.slog.Logger
+import go.log.slog.LoggerPtr as Logger
 import go.log.slog.any as slogAny
 import go.log.slog.bool as slogBool
 import go.log.slog.duration as slogDuration

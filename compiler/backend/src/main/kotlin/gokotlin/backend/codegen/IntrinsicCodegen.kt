@@ -118,10 +118,6 @@ interface IntrinsicHoles {
     /** The Go expressions of argument [n]; a `vararg` parameter yields one per element (a `Pair` element of a map literal yields one `k: v`). */
     fun args(n: Int): List<GoExpr>
 
-    // The last placeholder of a projected variadic Go call may use
-    // a spread even when the function has no fixed parameters.
-    val variadicCalls: Boolean get() = false
-
     /** A spread vararg at the end of a call, combined into a single slice. */
     fun spread(n: Int): GoExpr? = null
 
@@ -282,7 +278,7 @@ private class TemplateParser(
     private fun unary(): GoExpr {
         val t = peek()
         // `&f(x)` written in the template (P-197: `&append([]$T0{}, $0...)`, a fresh MutableList made by a call): Go takes no address of a call, so it is the box
-        // `rt.Ptr(f(x))`; a list that stays a bare slice (`MutableLists`) unwraps it again. `&$0` (the argument itself) and `&T{...}` keep Go's `&`.
+        // `rt.Ptr(f(x))`. `&$0` (the argument itself) and `&T{...}` keep Go's `&`.
         if (t is Tok.Op && t.text == "&" && peek(1) !is Tok.Hole) {
             next()
             val x = unary()
@@ -303,7 +299,7 @@ private class TemplateParser(
                 "(" -> {
                     next()
                     val append = (e as? Ident)?.name == "append"
-                    val args = items(")", spreadable = append || holes.variadicCalls)
+                    val args = items(")", spreadable = true)
                     val ellipsis = isOp(peek(), "...") || spreadTail
                     if (isOp(peek(), "...")) next()
                     spreadTail = false
@@ -348,7 +344,7 @@ private class TemplateParser(
                     val v = expr(1)
                     out += holes.args(t.n).map { KeyValue(it, v, pos) }
                 }
-                t is Tok.Hole && spreadable && isOp(after, close) && (out.isNotEmpty() || holes.variadicCalls) && holes.spread(t.n) != null -> { next(); out += holes.spread(t.n)!!; spreadTail = true }
+                t is Tok.Hole && spreadable && isOp(after, close) && holes.spread(t.n) != null -> { next(); out += holes.spread(t.n)!!; spreadTail = true }
                 t is Tok.Hole && last -> { next(); out += holes.args(t.n) }
                 t is Tok.HoleAll && last -> { next(); for (n in 0 until holes.argCount) out += holes.args(n) }
                 else -> {

@@ -249,5 +249,5 @@ fun step(players: Roster, amount: Int): Int {
 - 按模块独立编译，按 Go 包选择构建目标。同一模块的生产 Kotlin 文件一起参与分析。暂不支持跨模块的 Kotlin 依赖环、同时提交另一份 overlay、完整的 Kotlin build tags 和任意 Go 语法跨循环搬迁。合并后的包可能改变反射包路径。
 - 一个目录对应一个 Kotlin 包，包名末段与本地 Go 包名相同。根目录省略 package 时作为 Go main。当前编译单元可见的 Kotlin 包名应无歧义。类型信息完整的 Go 包使用类型检查器投影，同包混编和依赖未注入符号的包使用本地声明提取。
 - 局部 `var`、可写属性、切片和 map 可以参与字段复制写回。值类型没有对象身份。隐式借用真实地址时会拒绝只读值和临时对象。写回遵循浅复制规则，不保证并发原子性。复杂泛型约束、嵌套容器转换和不可复制类型还有[使用限制](toolchain/PROJECTION.md#适用范围)。
-- 保留 Go int 调用约定。Kotlin Int 和 UInt 运算使用 32 位，Char 使用 16 位，文本长度和下标按 UTF-16 代码单元处理。标准库的验证范围、Go 表示和已知差异见[移植说明](toolchain/STDLIB.md)。
+- 保留 Go int 调用约定。Kotlin Int 和 UInt 运算使用 32 位，Char 使用 16 位，文本长度和下标按 UTF-16 代码单元处理。从旧版迁移请先看[数字、文本和互操作变更](docs/dialect-audit.md)。标准库的验证范围、Go 表示和已知差异见[移植说明](toolchain/STDLIB.md)。
 - 目前维护编译器、运行时和命令行。[上游 IntelliJ 插件](docs/maintenance.md)随旧工作流归档，kgo 的 IntelliJ PSI 集成还在验证阶段。

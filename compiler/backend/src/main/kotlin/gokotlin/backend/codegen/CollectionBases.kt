@@ -132,7 +132,7 @@ internal object CollectionBases {
             "HashMap" -> {
                 val entries=callback("entries",property=true)
                 if(mutable)"NewMutableMapBase" to listOf(entries,callback("put",2))
-                else (if (names.referenceProperties) "NewReadMapBase" else "NewAbstractMap") to listOf(entries)
+                else ("NewReadMapBase") to listOf(entries)
             }
             else -> {
                 val iter=callback("iterator")

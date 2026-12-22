@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Modified by the kgo contributors from gokotlin 0.12.0-alpha.
 
-// Package strutil holds the String conversions of the gokotlin stdlib that have no one-line Go mapping (S2-07).
-//
-// Lengths are byte lengths (D7), except padStart / padEnd, which count code points. A malformed number panics with a Kotlin NumberFormatException (S4-08).
+// Package strutil implements Kotlin text operations. Positions are UTF-16 code units.
 package strutil
 
 import (
@@ -15,23 +13,9 @@ import (
 	"github.com/evil-kt/kgo/rt"
 )
 
-// Atoi is Kotlin's String.toInt: a decimal Int, or a panic on bad input.
-func Atoi(s string) int {
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		panic(numberFormatError(s))
-	}
-	return n
-}
+func Atoi(s string) int { return *ParseInt[int](s, 10, 32, true) }
 
-// AtoiOrNil is Kotlin's String.toIntOrNull: the box of a decimal Int, or nil (null) on bad input (S3-09).
-func AtoiOrNil(s string) *int {
-	n, err := strconv.Atoi(s)
-	if err != nil {
-		return nil
-	}
-	return &n
-}
+func AtoiOrNil(s string) *int { return ParseInt[int](s, 10, 32, false) }
 
 // ParseInt64 is Kotlin's String.toLong.
 func ParseInt64(s string) int64 {
@@ -75,22 +59,7 @@ func ParseUint64(s string) uint64 {
 	return *n
 }
 
-// SetLength is Kotlin's StringBuilder.setLength (P-257) with byte lengths (ADR-0020): the first n bytes are kept, a longer n appends zero bytes
-// ('\u0000', as Kotlin pads), 0 empties the builder. A negative n panics with an IndexOutOfBoundsException, as Kotlin's StringIndexOutOfBoundsException.
-func SetLength(b *strings.Builder, n int) {
-	switch {
-	case n < 0:
-		panic(rt.NewIndexOutOfBoundsException(rt.Ptr("String index out of range: "+strconv.Itoa(n)), nil))
-	case n == 0:
-		b.Reset()
-	case n < b.Len():
-		kept := b.String()[:n]
-		b.Reset()
-		b.WriteString(kept)
-	default:
-		b.WriteString(strings.Repeat("\x00", n-b.Len()))
-	}
-}
+func SetLength(b *strings.Builder, n int) { BuilderLength(b, n) }
 
 // ParseFloat is Kotlin's String.toDouble.
 func ParseFloat(s string) float64 {
@@ -110,23 +79,9 @@ func ParseFloatOrNil(s string) *float64 {
 	return &f
 }
 
-// PadStart is Kotlin's String.padStart: s after as many copies of c as are needed to reach n code points (Q81).
-func PadStart(s string, n int, c rune) string {
-	need := n - utf8.RuneCountInString(s)
-	if need <= 0 {
-		return s
-	}
-	return strings.Repeat(string(c), need) + s
-}
+func PadStart(s string, n int, c rune) string { return Pad(s, n, c, true) }
 
-// PadEnd is Kotlin's String.padEnd, see PadStart.
-func PadEnd(s string, n int, c rune) string {
-	need := n - utf8.RuneCountInString(s)
-	if need <= 0 {
-		return s
-	}
-	return s + strings.Repeat(string(c), need)
-}
+func PadEnd(s string, n int, c rune) string { return Pad(s, n, c, false) }
 
 // IsWhitespace is Kotlin's Char.isWhitespace (Character.isWhitespace or isSpaceChar): the separator categories Zs, Zl and Zp
 // (including the no-break spaces) plus \t \n \u000B \f \r and the information separators U+001C..U+001F. Go's unicode.IsSpace
@@ -178,15 +133,7 @@ func Lines(s string) []string {
 	return append(out, s[start:])
 }
 
-// CharAt is Kotlin's s[i] (ADR-0020): the code point that starts at byte index i, as Go decodes it (a continuation byte or an invalid
-// sequence is U+FFFD). An index out of range is the Go runtime error that becomes an IndexOutOfBoundsException.
-func CharAt(s string, i int) rune {
-	if b := s[i]; b < utf8.RuneSelf {
-		return rune(b)
-	}
-	r, _ := utf8.DecodeRuneInString(s[i:])
-	return r
-}
+func CharAt(s string, i int) rune { return UnitAt(s, i) }
 
 // Bytes is Kotlin's String.bytes: the UTF-8 bytes as signed Bytes.
 func Bytes(s string) []int8 {
@@ -208,29 +155,9 @@ func NewBuilder(s string) *strings.Builder {
 	return b
 }
 
-// IndexFrom is Kotlin's String.indexOf(string, startIndex): the byte index of sub at or after start (a negative start is 0), or -1. A start beyond the end finds only the empty string, at the end.
-func IndexFrom(s, sub string, start int) int {
-	if start < 0 {
-		start = 0
-	}
-	if start > len(s) {
-		if sub == "" {
-			return len(s)
-		}
-		return -1
-	}
-	i := strings.Index(s[start:], sub)
-	if i < 0 {
-		return -1
-	}
-	return i + start
-}
+func IndexFrom(s, sub string, start int) int { return Find(s, sub, start, false, false) }
 
-// HasPrefixFrom is Kotlin's String.startsWith(prefix, startIndex) (P-257): prefix starts at the byte index start. A negative start or one past
-// the end is false, also for an empty prefix (Kotlin's regionMatches); the end itself starts only the empty prefix.
-func HasPrefixFrom(s, prefix string, start int) bool {
-	return start >= 0 && start <= len(s) && strings.HasPrefix(s[start:], prefix)
-}
+func HasPrefixFrom(s, prefix string, start int) bool { return MatchAt(s, prefix, start, false) }
 
 // SplitAny is Kotlin's String.split(vararg delimiters: String) without a limit: the pieces between the matches of the delimiters, scanned from the left, the first delimiter of the list that
 // matches at a position wins. Empty delimiters are ignored.
@@ -271,27 +198,9 @@ func checkRadix(radix int) {
 	}
 }
 
-// AtoiRadix is Kotlin's String.toInt(radix) (P-181): the Int of the digits in base radix, a leading - or + allowed. Bad digits panic with
-// Kotlin's NumberFormatException, a radix outside 2..36 with an IllegalArgumentException. The compiler folds a call of two literals to a constant.
-func AtoiRadix(s string, radix int) int {
-	checkRadix(radix)
-	n, err := strconv.ParseInt(s, radix, 64)
-	if err != nil {
-		panic(numberFormatError(s))
-	}
-	return int(n)
-}
+func AtoiRadix(s string, radix int) int { return *ParseInt[int](s, radix, 32, true) }
 
-// ToIntOrNilRadix is Kotlin's String.toIntOrNull(radix): the box of the number, or nil. A radix outside 2..36 panics with an IllegalArgumentException.
-func ToIntOrNilRadix(s string, radix int) *int {
-	checkRadix(radix)
-	n, err := strconv.ParseInt(s, radix, 64)
-	if err != nil {
-		return nil
-	}
-	v := int(n)
-	return &v
-}
+func ToIntOrNilRadix(s string, radix int) *int { return ParseInt[int](s, radix, 32, false) }
 
 // ParseInt64OrNilRadix is Kotlin's String.toLongOrNull(radix) (P-231): the box of the number, or nil. A radix outside 2..36 panics with an
 // IllegalArgumentException.

@@ -83,12 +83,6 @@ object PairResults {
     /** The Go result form of [f] (an override follows its roots), or null when [f] returns one value as before. Null too when the roots disagree ([conflict]). */
     // A suspended return is carried by one value in the continuation slot.
     // Keep Pair/Triple as objects instead of destructuring them on the Go stack.
-    private val continuationAbi = ThreadLocal<Boolean>()
-    fun <T> withContinuationAbi(operation: () -> T): T {
-        val previous = continuationAbi.get()
-        continuationAbi.set(true)
-        return try { operation() } finally { continuationAbi.set(previous) }
-    }
     /** Kotlin-to-Kotlin calls retain the object. Only the public Go
      * entry unpacks it, including for dispatch through a Kotlin interface. */
     fun boundary(f: IrSimpleFunction): Shape? {
@@ -100,7 +94,7 @@ object PairResults {
 
     fun of(f: IrFunction): Shape? {
         if (f !is IrSimpleFunction || !TypeMapper.isTuple(f.returnType)) return null
-        if (continuationAbi.get() == true && (f.isSuspend || f.parent is IrFile || boundary(f) != null)) return null
+        if ((f.isSuspend || f.parent is IrFile || boundary(f) != null)) return null
         return shape(f)
     }
 

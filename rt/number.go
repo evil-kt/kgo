@@ -61,31 +61,35 @@ func notNumber(x any) {
 	castFail(x, numberType)
 }
 
-// NumberToByte is Kotlin's `Number.toByte()`: the low 8 bits of an integer; a Float or Double goes through NumberToInt, as `Double.toByte()` does.
+// NumberToInt preserves a subclass override, truncates integers and saturates floating-point values.
+func NumberToInt(x any) int {
+	switch n := x.(type) {
+	case KotlinNumber:
+		return int(int32(n.ToInt()))
+	case float32:
+		return DoubleToInt(float64(n))
+	case float64:
+		return DoubleToInt(n)
+	default:
+		return int(int32(NumberToLong(x)))
+	}
+}
+
+// NumberToByte narrows the Int result unless the subclass supplies its own conversion.
 func NumberToByte(x any) int8 {
-	switch v := x.(type) {
-	case KotlinNumber:
-		return v.ToByte()
-	case float32, float64:
-		return int8(NumberToInt(v))
+	if n, ok := x.(KotlinNumber); ok {
+		return n.ToByte()
 	}
-	return int8(NumberToLong(x))
+	return int8(NumberToInt(x))
 }
 
-// NumberToShort is Kotlin's `Number.toShort()`: the low 16 bits of an integer; a Float or Double goes through NumberToInt, as `Double.toShort()` does.
+// NumberToShort follows the same conversion order as NumberToByte.
 func NumberToShort(x any) int16 {
-	switch v := x.(type) {
-	case KotlinNumber:
-		return v.ToShort()
-	case float32, float64:
-		return int16(NumberToInt(v))
+	if n, ok := x.(KotlinNumber); ok {
+		return n.ToShort()
 	}
-	return int16(NumberToLong(x))
+	return int16(NumberToInt(x))
 }
-
-// NumberToInt is Kotlin's `Number.toInt()` for the 64 bit Int of the dialect (D1): an integer as it is (widened), a Float or Double truncated toward
-// zero with the saturation and NaN rule of DoubleToInt.
-func NumberToInt(x any) int { return int(NumberToLong(x)) }
 
 // NumberToLong is Kotlin's `Number.toLong()`: an integer widened, a Float or Double truncated toward zero with the saturation and NaN rule of DoubleToLong.
 func NumberToLong(x any) int64 {

@@ -30,8 +30,7 @@ import java.util.IdentityHashMap
  * `||` over such results, and drops the `when` branches that are decided. A constant condition the user wrote (`if (true)`, `1 < 2`) never comes
  * through an inlined parameter and stays as written.
  *
- * 64-bit only (S0-09, `docs/research/s0-09-int-folding.md`): the operands are compared as [Long] (an `Int` literal is a `Long`-kind constant after
- * `IntConstRewriter`, or an `Int`-kind one in code the bridge did not rewrite), never truncated to 32 bits, and no arithmetic is folded.
+ * Compare already folded integer operands losslessly as [Long]. This pass never folds arithmetic.
  * Only reads of `val`s whose initialiser is a constant (or another such read) are followed, so a folded condition never had an effect and
  * dropping a branch never drops a call. Runs before the expression lowering: the `when` is still an expression.
  */

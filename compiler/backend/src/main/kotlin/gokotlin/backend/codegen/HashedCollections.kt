@@ -65,10 +65,10 @@ object HashedCollections {
     fun spec(name: String, set: Boolean): IntrinsicSpec? = (if (set) SET else MAP)[name]
 
     /** The spec of the factory [name] (`setOf`, `mapOf`, `HashMap` ...), or null. */
-    fun factory(name: String, params:Int=0, objectKeys:Boolean=false): IntrinsicSpec? =
+    fun factory(name: String, params:Int=0): IntrinsicSpec? =
         if (name in listOf("HashMap","LinkedHashMap") && params==1) IntrinsicSpec("\$0.Copy()",null)
         else FACTORIES[name]?.let {
-            val target = if (!objectKeys) it else when (name) {
+            val target = when (name) {
                 "setOf", "emptySet" -> it.replace(".HashSetOf[",".KotlinReadOnlySetOf[")
                 "mapOf", "emptyMap" -> it.replace(".HashMapOf[",".KotlinReadOnlyMapOf[")
                 "hashSetOf" -> it.replace(".HashSetOf[",".KotlinHashSetOf[")

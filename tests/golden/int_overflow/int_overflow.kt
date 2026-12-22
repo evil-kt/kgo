@@ -1,4 +1,7 @@
-// D1: Int is a 64-bit Go int. Arithmetic wraps at 2^63, not at 2^31.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+// Kotlin Int arithmetic wraps at 32 bits. Long stays 64 bits.
 fun main() {
     val big = 2147483647
     println(big + 1)

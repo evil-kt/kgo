@@ -57,7 +57,7 @@ object Operators {
         return if (resultFq == "kotlin.Float") Conversion(GoType.Named(null, "float32"), zero, pos) else zero
     }
 
-    fun member(owner: String, name: String, resultFq: String?, args: List<Operand>, pos: SourcePos?, imports: ImportRegistry, kotlinGo: Boolean = false): OpResult {
+    fun member(owner: String, name: String, resultFq: String?, args: List<Operand>, pos: SourcePos?, imports: ImportRegistry): OpResult {
         val recv = args[0]
         val other = args.getOrNull(1)
         fun ok(e: GoExpr) = OpResult.Ok(e)
@@ -67,7 +67,7 @@ object Operators {
             if (owner == target) return ok(recv.expr)
             // Go rejects an out-of-range constant conversion at compile
             // time. Kotlin narrows to a signed Infinity at runtime.
-            if (kotlinGo && owner == "kotlin.Double" && target == "kotlin.Float")
+            if (owner == "kotlin.Double" && target == "kotlin.Float")
                 return ok(Call(Selector(Ident(imports.use(Templates.RT)), "NarrowFloat"), listOf(recv.expr), pos=pos))
             // Q38: `Double.toInt()` / `toLong()` saturate and map NaN to 0 (rt.DoubleToInt / DoubleToLong); a constant is folded by the caller
             if ((owner == "kotlin.Double" || owner == "kotlin.Float") && (target == "kotlin.Int" || target == "kotlin.Long") && !recv.isConst) {
@@ -86,8 +86,7 @@ object Operators {
         }
         // S3-02: `x.hashCode()` of a primitive (the generated hashCode of a data class) is the rt helper of its Kotlin hash
         if (name == "hashCode" && other == null) {
-            val helper = if (!kotlinGo && owner in setOf("kotlin.UByte","kotlin.UShort")) "HashUInt"
-                else HASH[owner] ?: return fail()
+            val helper = HASH[owner] ?: return fail()
             // a Short or Byte is a narrower Go integer: the helper takes the int it widens to (Kotlin hashes it as an Int)
             val arg = when (owner) {
                 "kotlin.Short", "kotlin.Byte" -> Conversion(GoType.Named(null, "int"), recv.expr, pos)
@@ -100,7 +99,7 @@ object Operators {
         if (name == "toString" && other == null) return Templates.toStringExpr(owner, recv.expr, pos, imports)?.let { ok(it) } ?: fail()
         // Q205: an explicit `a.compareTo(b)` is the Go `cmp.Compare` (-1, 0, 1), `rt.CompareStrings` for a String (the JVM difference); a Double / Float follows Kotlin's order (rt.Compare)
         if (name == "compareTo" && other != null && owner != "kotlin.Boolean") return compareCall(owner, recv, other, pos, imports)?.let { ok(it) } ?: fail()
-        if (kotlinGo && other != null && (owner == "kotlin.Boolean" && name == "compareTo" || name=="equals")) {
+        if (other != null && (owner == "kotlin.Boolean" && name == "compareTo" || name=="equals")) {
             val method = if (name == "equals") "ObjectEquals" else "Compare"
             return ok(Call(Selector(Ident(imports.use(Templates.RT)), method, pos), listOf(recv.expr, other.expr), pos=pos))
         }
@@ -147,15 +146,6 @@ object Operators {
         when {
             name in BITWISE && other != null -> return ok(Binary(BITWISE.getValue(name), recv.expr, other.expr, pos))
             name == "inv" -> return ok(Unary("^", recv.expr, pos))
-            (name == "shl" || name == "shr") && other != null && owner != "kotlin.UByte" && owner != "kotlin.UShort" -> {
-                // `1L shl n` with a variable count: the constant would take its type from the context, so type it
-                val left = if (recv.isConst && owner != "kotlin.Int" && (!other.isConst || owner in UNSIGNED)) Conversion(go(owner) ?: return fail(), recv.expr, pos) else recv.expr
-                return ok(Binary(if (name == "shl") "<<" else ">>", left, shiftCount(other, pos), pos))
-            }
-            name == "ushr" && other != null && owner !in UNSIGNED -> {
-                val unsigned = GoType.Named(null, if (owner == "kotlin.Int") "uint" else "uint64")
-                return ok(Conversion(go(owner) ?: return fail(), Binary(">>", Conversion(unsigned, recv.expr, pos), shiftCount(other, pos), pos), pos))
-            }
         }
         return fail()
     }
@@ -233,22 +223,6 @@ object Operators {
         if (divisor != 0.0) return null
         val zero = Call(Selector(Ident(imports.use(Templates.RT)), "ZeroDivisor"), emptyList(), pos = pos)
         return Binary(ARITH.getValue(name), l, if (resultFq == "kotlin.Int") zero else Conversion(go(resultFq) ?: return null, zero, pos), pos)
-    }
-
-    /**
-     * Q38: Kotlin masks a shift count to the type width, and `Int` and `Long` are both 64 bit here (D1): `n & 63`. A constant count
-     * in 0..63 stays as written (plain `x << 3`); another constant is masked at compile time; a variable count is masked in Go
-     * (which also keeps a negative count from panicking).
-     */
-    private fun shiftCount(n: Operand, pos: SourcePos?): GoExpr {
-        val e = n.expr
-        val neg = e is Unary && e.op == "-"
-        val lit = (if (neg) e.x else e) as? BasicLit
-        if (n.isConst && lit != null && lit.kind == LitKind.INT) {
-            val v = lit.value.toLongOrNull()?.let { if (neg) -it else it }
-            if (v != null) return if (v in 0..63) n.expr else BasicLit.int(v and 63, pos)
-        }
-        return Binary("&", n.expr, BasicLit.int(63, pos), pos)
     }
 
     private fun compareCall(owner: String, l: Operand, r: Operand, pos: SourcePos?, imports: ImportRegistry): GoExpr? {

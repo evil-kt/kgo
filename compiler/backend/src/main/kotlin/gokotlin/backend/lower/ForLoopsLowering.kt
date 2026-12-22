@@ -188,7 +188,7 @@ class ForLoopsLowering : GoktLowering {
             // A non-unit step may cross the end without ever equalling
             // it. The typed progression computes the last reachable value
             // using unsigned differences, including Long.MIN..Long.MAX.
-            if (ctx.typedReferences && prog.step != 1L) return null
+            if (prog.step != 1L) return null
             val stmts = ArrayList<IrStatement>()
             // evaluation order: first, then last. A bound that must not be re-evaluated per iteration goes to a temporary.
             var first = prog.first
@@ -206,7 +206,7 @@ class ForLoopsLowering : GoktLowering {
             }
             val op = if (prog.down) Cmp.GE else if (prog.exclusive) Cmp.LT else Cmp.LE
             // Q44: a constant end so close to the limit of its type that `i += step` could wrap makes the loop guarded (see GoktOrigins.RANGE_FOR_GUARDED)
-            val guardLast = if (ctx.typedReferences && !prog.exclusive && last !is IrConst) {
+            val guardLast = if (!prog.exclusive && last !is IrConst) {
                 // A dynamic inclusive bound can be MAX_VALUE (or MIN_VALUE
                 // when descending). Test the old value in the loop post
                 // clause so a continue takes the same guarded path.
@@ -255,8 +255,7 @@ class ForLoopsLowering : GoktLowering {
             val v: Long = when (val x = c.value) { is Long -> x; is Int -> x.toLong(); is Short -> x.toLong(); is Byte -> x.toLong(); else -> return null }
             val (min, max) = when (c.kind) {
                 IrConstKind.Long -> Long.MIN_VALUE to Long.MAX_VALUE
-                IrConstKind.Int -> if (ctx.typedReferences) Int.MIN_VALUE.toLong() to Int.MAX_VALUE.toLong()
-                    else Long.MIN_VALUE to Long.MAX_VALUE
+                IrConstKind.Int -> Int.MIN_VALUE.toLong() to Int.MAX_VALUE.toLong()
                 IrConstKind.Short -> Short.MIN_VALUE.toLong() to Short.MAX_VALUE.toLong()
                 IrConstKind.Byte -> Byte.MIN_VALUE.toLong() to Byte.MAX_VALUE.toLong()
                 else -> return null
@@ -279,14 +278,14 @@ class ForLoopsLowering : GoktLowering {
         }
 
         /**
-         * P-07: the same guard for an unsigned induction variable (`UInt` is 64 bit like `Int`, `ULong` 64 bit). Going down it matters for every bound:
+         * P-07: the same guard for an unsigned induction variable (`UInt` uses 32 bits, `ULong` 64 bits). Going down it matters for every bound:
          * `i--` past 0 wraps to the maximum and `i >= 0` is always true, so `5u downTo 0u` is a guarded loop (`i > 0` is the test of the next element).
          * A bound that is a constant at least as large as the step cannot be passed and stays a plain loop; a variable bound is guarded for step 1.
          * Going up only a constant end within [step] of the maximum is guarded, like a signed one.
          */
         private fun unsignedGuard(prog: Prog, last: IrExpression, loopVar: IrVariable): Pair<Cmp, IrExpression>? {
             val c = last as? IrConst
-            val width = if (ctx.typedReferences && loopVar.type.fq()=="kotlin.UInt") 32 else 64
+            val width = if (loopVar.type.fq()=="kotlin.UInt") 32 else 64
             val max = java.math.BigInteger.TWO.pow(width) - java.math.BigInteger.ONE
             val s = java.math.BigInteger.valueOf(prog.step)
             val v: java.math.BigInteger? = (c?.value as? Number)?.let { java.math.BigInteger(gokotlin.backend.codegen.Operators.unsignedText(it)) }
@@ -366,7 +365,7 @@ class ForLoopsLowering : GoktLowering {
                     if (destructured) {
                         origin = GoktOrigins.RANGE_PAIR
                         loopVars = listOf(blank(0), blank(1))
-                    } else if (ctx.typedReferences && goRange != GoStub.RangeKind.MAP) {
+                    } else if (goRange != GoStub.RangeKind.MAP) {
                         origin = GoktOrigins.RANGE_ENTRY
                         loopVars = listOf(first)
                     } else {
@@ -394,7 +393,7 @@ class ForLoopsLowering : GoktLowering {
                     if (destructured) { rest = body.statements.drop(1); elementTemp = true }
                 }
                 srcType == gokotlin.backend.TypeMapper.GO_SLICE ||
-                    goRange == GoStub.RangeKind.SLICE || srcType != null && (srcType.startsWith("kotlin.collections.") && srcType.removePrefix("kotlin.collections.") in LISTS || srcType in ARRAYS || srcType == "kotlin.String" || srcType == "kotlin.CharSequence" || ctx.typedReferences && srcType == "kotlin.text.StringBuilder" || srcType == "kotlin.enums.EnumEntries") -> {
+                    goRange == GoStub.RangeKind.SLICE || srcType != null && (srcType.startsWith("kotlin.collections.") && srcType.removePrefix("kotlin.collections.") in LISTS || srcType in ARRAYS || srcType == "kotlin.String" || srcType == "kotlin.CharSequence" || srcType == "kotlin.text.StringBuilder" || srcType == "kotlin.enums.EnumEntries") -> {
                     origin = GoktOrigins.RANGE_VALUE
                     loopVars = listOf(first)
                     if (destructured) { rest = body.statements.drop(1); elementTemp = true }
@@ -439,10 +438,10 @@ class ForLoopsLowering : GoktLowering {
         private fun isIteratorLoop(source: IrExpression): Boolean {
             val fq = (source.type.classOrNull?.owner ?: return false).kotlinFqName.asString()
             // an `Iterable` value is the rt interface (Q124): the loop calls its iterator(); `withIndex()` is read apart (its result is a pair walk)
-            if (ctx.typedReferences && (gokotlin.backend.TypeMapper.isIterator(source.type) ||
+            if ((gokotlin.backend.TypeMapper.isIterator(source.type) ||
                     fq in setOf("kotlin.collections.MutableIterator","kotlin.collections.ListIterator","kotlin.collections.MutableListIterator"))) return true
             if (gokotlin.backend.TypeMapper.isAbstractCollection(source.type) || fq == "kotlin.collections.ArrayDeque" || fq.startsWith("kotlin.text.unicode.CodePoint")) return true
-            if (fq == "kotlin.collections.Iterable" || fq == "kotlin.collections.MutableIterable") return ctx.typedReferences || !(source is IrCall && source.symbol.owner.name.asString() == "withIndex")
+            if (fq == "kotlin.collections.Iterable" || fq == "kotlin.collections.MutableIterable") return true
             return !fq.startsWith("kotlin.")
         }
 

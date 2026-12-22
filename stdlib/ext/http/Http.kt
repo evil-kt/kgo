@@ -12,6 +12,11 @@ package gokotlin.http
 
 import go.context.Context
 import go.net.http.*
+import go.net.http.ProtocolsPtr as Protocols
+import go.net.http.HTTP2ConfigPtr as HTTP2Config
+import go.net.http.RequestPtr as Request
+import go.net.http.ServeMuxPtr as ServeMux
+import go.net.http.ServerPtr as Server
 import go.time.Duration
 import gokotlin.GoName
 
@@ -30,7 +35,7 @@ inline fun listenAndServe(addr: String, configure: Server.() -> Unit) {
     val srv = Server()
     srv.addr = addr
     srv.configure()
-    srv.listenAndServe()
+    srv.listenAndServeOrThrow()
 }
 
 /** `server(addr, configure).listenAndServeTLS(certFile, keyFile)`. */
@@ -38,7 +43,7 @@ inline fun listenAndServeTLS(addr: String, certFile: String, keyFile: String, co
     val srv = Server()
     srv.addr = addr
     srv.configure()
-    srv.listenAndServeTLS(certFile, keyFile)
+    srv.listenAndServeTLSOrThrow(certFile, keyFile)
 }
 
 // ---- nested structs as blocks: each allocates the struct, configures it and stores the pointer
@@ -52,8 +57,8 @@ inline fun Server.routes(block: ServeMux.() -> Unit): ServeMux {
 }
 
 /** A `tls.Config`, configured by [block] and set as `tlsConfig`. */
-inline fun Server.tlsConfig(block: go.crypto.tls.Config.() -> Unit) {
-    val cfg = go.crypto.tls.Config()
+inline fun Server.tlsConfig(block: go.crypto.tls.ConfigPtr.() -> Unit) {
+    val cfg = go.crypto.tls.ConfigPtr()
     cfg.block()
     tlsConfig = cfg
 }
@@ -129,14 +134,14 @@ inline fun ResponseWriter.status(code: Int) = writeHeader(code)
 inline fun ResponseWriter.text(body: String, code: Int = 200) {
     header().set("Content-Type", "text/plain; charset=utf-8")
     writeHeader(code)
-    go.io.writeString(this, body)
+    go.io.writeStringOrThrow(this, body)
 }
 
 /** Content-Type `application/json`, the status [code], then [value] encoded by `json.NewEncoder(w).Encode`. */
 inline fun ResponseWriter.json(value: Any?, code: Int = 200) {
     header().set("Content-Type", "application/json")
     writeHeader(code)
-    go.encoding.json.newEncoder(this).encode(value)
+    go.encoding.json.newEncoder(this).encodeOrThrow(value)
 }
 
 // ---- requests (P-237, GK-063): the counterparts of `ResponseWriter.json`
@@ -149,8 +154,8 @@ inline fun ResponseWriter.json(value: Any?, code: Int = 200) {
  * (the Decoder says `EOF`), and text after the first JSON value is an error (the Decoder stops after the first value).
  */
 inline fun <T : Any> Request.json(target: T, maxBytes: Long = 1L shl 20): T {
-    val data = go.io.readAll(maxBytesReader(null, body, maxBytes))
-    go.encoding.json.unmarshal(data, target)
+    val data = go.io.readAllOrThrow(maxBytesReader(null, body, maxBytes))
+    go.encoding.json.unmarshalOrThrow(data, target)
     return target
 }
 
@@ -220,41 +225,41 @@ inline fun HttpClient.get(ctx: Context, path: String): String = fetch(ctx, "GET"
 
 /** `GET` of [path] and `json.Unmarshal(body, target)`: [target] is a fresh object of a `@GoTags("json")` class with `var` properties; it is filled and returned (Kotlin defaults stay). */
 inline fun <T : Any> HttpClient.get(path: String, target: T): T {
-    go.encoding.json.unmarshal(fetch(go.context.background(), "GET", path, null, ""), target)
+    go.encoding.json.unmarshalOrThrow(fetch(go.context.background(), "GET", path, null, ""), target)
     return target
 }
 
 /** ctx-form of [get] with a target. */
 inline fun <T : Any> HttpClient.get(ctx: Context, path: String, target: T): T {
-    go.encoding.json.unmarshal(fetch(ctx, "GET", path, null, ""), target)
+    go.encoding.json.unmarshalOrThrow(fetch(ctx, "GET", path, null, ""), target)
     return target
 }
 
 /** `GET` of [path] decoded into a map: the decoded map is returned (Go zero values for class values, not Kotlin defaults). */
 inline fun <K, V> HttpClient.get(path: String, target: Map<K, V>): Map<K, V> {
     var m = target
-    go.encoding.json.unmarshal(fetch(go.context.background(), "GET", path, null, ""), ptr(m))
+    go.encoding.json.unmarshalOrThrow(fetch(go.context.background(), "GET", path, null, ""), ptr(m))
     return m
 }
 
 /** ctx-form of [get] with a map target. */
 inline fun <K, V> HttpClient.get(ctx: Context, path: String, target: Map<K, V>): Map<K, V> {
     var m = target
-    go.encoding.json.unmarshal(fetch(ctx, "GET", path, null, ""), ptr(m))
+    go.encoding.json.unmarshalOrThrow(fetch(ctx, "GET", path, null, ""), ptr(m))
     return m
 }
 
 /** `GET` of [path] decoded into a list: the decoded list is returned (Go zero values for class elements, not Kotlin defaults). */
 inline fun <E> HttpClient.get(path: String, target: List<E>): List<E> {
     var l = target
-    go.encoding.json.unmarshal(fetch(go.context.background(), "GET", path, null, ""), ptr(l))
+    go.encoding.json.unmarshalOrThrow(fetch(go.context.background(), "GET", path, null, ""), ptr(l))
     return l
 }
 
 /** ctx-form of [get] with a list target. */
 inline fun <E> HttpClient.get(ctx: Context, path: String, target: List<E>): List<E> {
     var l = target
-    go.encoding.json.unmarshal(fetch(ctx, "GET", path, null, ""), ptr(l))
+    go.encoding.json.unmarshalOrThrow(fetch(ctx, "GET", path, null, ""), ptr(l))
     return l
 }
 
@@ -270,20 +275,20 @@ inline fun HttpClient.post(ctx: Context, path: String, body: String, contentType
 
 /** `POST` of [value] as JSON (`json.Marshal`, `Content-Type: application/json`): the response body as text. A value that cannot be marshalled throws the `GoError`. */
 inline fun HttpClient.postJson(path: String, value: Any?): String =
-    fetch(go.context.background(), "POST", path, go.bytes.newReader(go.encoding.json.marshal(value)), "application/json").decodeToString()
+    fetch(go.context.background(), "POST", path, go.bytes.newReader(go.encoding.json.marshalOrThrow(value)), "application/json").decodeToString()
 
 /** ctx-form of [postJson]. */
 inline fun HttpClient.postJson(ctx: Context, path: String, value: Any?): String =
-    fetch(ctx, "POST", path, go.bytes.newReader(go.encoding.json.marshal(value)), "application/json").decodeToString()
+    fetch(ctx, "POST", path, go.bytes.newReader(go.encoding.json.marshalOrThrow(value)), "application/json").decodeToString()
 
 /** [postJson] and `json.Unmarshal(response, target)`: [target] is a fresh object of a `@GoTags("json")` class, filled and returned. */
 inline fun <T : Any> HttpClient.postJson(path: String, value: Any?, target: T): T {
-    go.encoding.json.unmarshal(fetch(go.context.background(), "POST", path, go.bytes.newReader(go.encoding.json.marshal(value)), "application/json"), target)
+    go.encoding.json.unmarshalOrThrow(fetch(go.context.background(), "POST", path, go.bytes.newReader(go.encoding.json.marshalOrThrow(value)), "application/json"), target)
     return target
 }
 
 /** ctx-form of [postJson] with a target. */
 inline fun <T : Any> HttpClient.postJson(ctx: Context, path: String, value: Any?, target: T): T {
-    go.encoding.json.unmarshal(fetch(ctx, "POST", path, go.bytes.newReader(go.encoding.json.marshal(value)), "application/json"), target)
+    go.encoding.json.unmarshalOrThrow(fetch(ctx, "POST", path, go.bytes.newReader(go.encoding.json.marshalOrThrow(value)), "application/json"), target)
     return target
 }

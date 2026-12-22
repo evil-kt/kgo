@@ -77,7 +77,7 @@ type Hasher interface {
 }
 
 // HashCode is Kotlin's `x.hashCode()` of a value of type Any or of an interface of the program (S3-20). The result is Kotlin's 32-bit hash
-// held in the 64-bit Int, sign-extended like the helpers above, so `println(x.hashCode())` prints what Kotlin prints for the same value.
+// carried by Go int, sign-extended like the helpers above, so `println(x.hashCode())` prints what Kotlin prints for the same value.
 // Null hashes to 0 (`Any?.hashCode()`). A value that has a HashCode method decides itself; the primitive types hash as the helpers above
 // (`int` is an Int, `int64` a Long, `int16` / `int8` a Short / Byte, `rune` a Char, `float64` / `float32` a Double / Float) and a `string` as a
 // String. A class instance without hashCode hashes its address, the Go form of Kotlin's identity hash (Q107: it differs per run, as in

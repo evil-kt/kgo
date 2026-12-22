@@ -1,4 +1,7 @@
 // gokt-ext-go: os/exec context errors strings os bufio syscall time
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 //
 // P-282 (ADR-0038, spec 08 section 5): process execution over `os/exec`. A compiler-shipped extension source: every declaration is `inline`, so it emits no Go of its own.
 // The receiver of the `command { }` block is the bound `*exec.Cmd`: every Go field is already a property (`dir`, `env`, `stdin`, `stdout`, `stderr`, `waitDelay`) and `run()`, `start()`, `wait()`,
@@ -8,9 +11,10 @@
 package gokotlin.exec
 
 import go.context.Context
+import kotlin.go.toGoSlice
 import go.errors.`is`
-import go.os.exec.Cmd
-import go.os.exec.ExitError
+import go.os.exec.CmdPtr as Cmd
+import go.os.exec.ExitErrorPtr as ExitError
 import go.os.exec.command as execCommand
 import go.os.exec.commandContext as execCommandContext
 import go.os.exec.errWaitDelay
@@ -36,12 +40,12 @@ inline fun command(ctx: Context, name: String, vararg args: String, configure: C
 /** `c.Env = append(os.Environ(), kv...)`: the environment of this process plus [kv] (`"KEY=value"`); a later entry wins. */
 inline fun Cmd.inheritEnv(vararg kv: String) {
     // P-308: `os.Environ()` is a new slice on every call, so the entries are appended to it (no copy first)
-    env = gokotlin.internal.appendToFresh(go.os.environ(), *kv)
+    env = (go.os.environ() + kv).toGoSlice()
 }
 
 /** `c.Env = append(os.Environ(), kv...)` for a list of `"KEY=value"` entries. */
 inline fun Cmd.inheritEnv(kv: List<String>) {
-    env = gokotlin.internal.appendAllToFresh(go.os.environ(), kv)
+    env = (go.os.environ() + kv).toGoSlice()
 }
 
 /** `c.Stdin = os.Stdin; c.Stdout = os.Stdout; c.Stderr = os.Stderr`: the child uses the terminal of this process. */
@@ -57,10 +61,10 @@ inline fun Cmd.stdinText(text: String) {
 }
 
 /** `string(c.Output())`: standard output, untrimmed (`.trimEnd()` for a line). A non-zero exit throws the `GoError` of the `ExitError`; [exitCode] and [stderrText] read it (stderr is captured when `stderr` is not set). */
-inline fun Cmd.outputText(): String = output().decodeToString()
+inline fun Cmd.outputText(): String = outputOrThrow().decodeToString()
 
 /** `string(c.CombinedOutput())`: standard output and standard error in one string, untrimmed. */
-inline fun Cmd.combinedText(): String = combinedOutput().decodeToString()
+inline fun Cmd.combinedText(): String = combinedOutputOrThrow().decodeToString()
 
 /**
  * Runs the command and returns its exit status instead of throwing for a non-zero exit (`ExitCode()`, -1 when a signal killed it; also for `exec.ErrWaitDelay`).
@@ -69,7 +73,7 @@ inline fun Cmd.combinedText(): String = combinedOutput().decodeToString()
 inline fun Cmd.runExitCode(): Int {
     var code = 0
     try {
-        run()
+        runOrThrow()
     } catch (e: GoError) {
         val ee = e.err
         code = if (ee is ExitError) ee.exitCode()
@@ -99,8 +103,8 @@ inline val GoError.stderrText: String
  * and is thrown instead of the `Wait` error; otherwise `Wait` throws, so a non-zero exit comes after every line ([exitCode] of the `GoError`). Not named `forEachLine`: that is in `gokotlin.fs`.
  */
 inline fun Cmd.forEachOutputLine(onLine: (String) -> Unit) {
-    val pipe = stdoutPipe()
-    start()
+    val pipe = stdoutPipeOrThrow()
+    startOrThrow()
     var scanned = false
     var scanError: GoError? = null
     try {
@@ -115,7 +119,7 @@ inline fun Cmd.forEachOutputLine(onLine: (String) -> Unit) {
         }
     }
     if (scanError != null) throw scanError
-    wait()
+    waitOrThrow()
 }
 
 /**
@@ -125,7 +129,7 @@ inline fun Cmd.forEachOutputLine(onLine: (String) -> Unit) {
  */
 inline fun Cmd.terminateGracefully(grace: Duration) {
     cancel = {
-        process!!.signal(SIGTERM)
+        process!!.signalOrThrow(SIGTERM)
         null
     }
     waitDelay = grace

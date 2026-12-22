@@ -1,4 +1,7 @@
-// ADR-0020: s[i] is the Char (code point) that starts at byte index i.
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
+// Indices and Char values use UTF-16 code units.
 val String.firstChar get() = this[0]
 
 fun kind(s: String): String = when (s[0]) {
@@ -15,7 +18,7 @@ fun main() {
     println(s[3] == 'l')
     println(s[0].code)
     println(s[1].code)
-    println(s[2].code) // a continuation byte is U+FFFD
+    println(s[2].code) // the first 'l'
     println(s.firstChar)
     println(kind("abc"))
     println(kind("éa"))

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by the kgo contributors from gokotlin 0.12.0-alpha.
+
 package gokotlin.frontend
 
 import org.jetbrains.kotlin.KtNodeTypes
@@ -38,7 +41,7 @@ import java.util.IdentityHashMap
 
 /**
  * P-187 / P-193 (GK-030): `val (ctx, cancel) = background().withCancel()` with an unresolved `withCancel` (or `for ((i, s) in xs.nosuch())`) makes the frontend
- * report, next to the `Unresolved reference 'withCancel'`, one `COMPONENT_FUNCTION_MISSING` per variable (the failed call's type has no `componentN()`) and an
+ * report, next to the `Unresolved reference 'withCancel'`, a missing or ambiguous `componentN()` for each variable and an
  * `UNRESOLVED_REFERENCE` at each call `cancel()` of a variable of that error type. They are consequences of the first error and dropped; the first error stays
  * (the driver adds its import hint).
  *
@@ -49,10 +52,10 @@ import java.util.IdentityHashMap
  *   the error type, so the variables are of a real type such as `Char` that has no `componentN()`);
  * - that expression *failed* when its type is an error type or its own call is unresolved (not when an argument failed: `take(nosuch())` of type `Int` has a real
  *   `componentN` error);
- * - the `COMPONENT_FUNCTION_MISSING` errors are matched by the source range the checker reports them at (the initializer; for a `for` loop the `next()` call, whose
+ * - the component errors are matched by the source range the checker reports them at (the initializer; for a `for` loop the `next()` call, whose
  *   source is the `in` expression), the unresolved uses by the source range of their reference;
- * - a use is a call or access without receiver whose reference is unresolved, whose name is, at that place, the innermost local declaration of a failed
- *   destructured variable. The scopes are those of the tree: blocks in statement order (a local is visible after its declaration, a nested block's `val` of the same
+ * - a use either resolves lexically to a failed destructured variable, or selects a member on its error-typed receiver.
+ *   The scopes are those of the tree: blocks in statement order (a local is visible after its declaration, a nested block's `val` of the same
  *   name shadows), function and lambda parameters, `catch` parameters, `when` subjects, the members of an enclosing class or object (conservative: they shadow).
  *
  * Fail-safe: a destructuring is only dropped when an error inside its expression's source range is reported that it does not drop itself (the root), so the build
@@ -63,12 +66,12 @@ internal object DestructuringCascade {
     /** The diagnostics of [diagnostics] (all reported in [file]) that are consequences of a failed destructured expression; compared by identity. */
     fun consequences(file: FirFile, diagnostics: List<KtDiagnostic>): Set<KtDiagnostic> {
         val none = emptySet<KtDiagnostic>()
-        if (diagnostics.none { it.factory == FirErrors.COMPONENT_FUNCTION_MISSING }) return none
+        if (diagnostics.none(::componentFailure)) return none
         val cascades = runCatching { Walker().also { file.accept(it) }.cascades }.getOrNull() ?: return none
         val result: MutableSet<KtDiagnostic> = Collections.newSetFromMap(IdentityHashMap())
         for (c in cascades) {
             val drops = diagnostics.filter { d -> c.drops(d) }
-            if (drops.none { it.factory == FirErrors.COMPONENT_FUNCTION_MISSING }) continue
+            if (drops.none(::componentFailure)) continue
             // the root: an error in the destructured expression that this destructuring does not drop (another one may: it is then explained by its own root, and the
             // chain ends, because a destructuring only drops diagnostics at or after its own expression)
             val rooted = diagnostics.any { d ->
@@ -79,6 +82,12 @@ internal object DestructuringCascade {
         }
         return result
     }
+
+    // A missing initializer can make componentN ambiguous when the stdlib
+    // supplies several component extensions. Only suppress consequences of
+    // the same failed receiver, never ambiguities on a resolved value.
+    private fun componentFailure(d: KtDiagnostic): Boolean =
+        d.factory == FirErrors.COMPONENT_FUNCTION_MISSING || d.factory == FirErrors.COMPONENT_FUNCTION_AMBIGUITY
 
     private fun range(d: KtDiagnostic): Pair<Int, Int>? = (d as? KtDiagnosticWithSource)?.element?.let { it.startOffset to it.endOffset }
 
@@ -92,7 +101,7 @@ internal object DestructuringCascade {
         fun drops(d: KtDiagnostic): Boolean {
             val r = range(d) ?: return false
             return when (d.factory) {
-                FirErrors.COMPONENT_FUNCTION_MISSING -> r.first == start && r.second == end
+                FirErrors.COMPONENT_FUNCTION_MISSING, FirErrors.COMPONENT_FUNCTION_AMBIGUITY -> r.first == start && r.second == end
                 FirErrors.UNRESOLVED_REFERENCE -> r in uses
                 else -> false
             }
@@ -185,11 +194,17 @@ internal object DestructuringCascade {
             }
         }
 
-        /** An unresolved call or access without receiver of a name whose innermost local declaration is a failed destructured variable. */
+        /** Follow the actual failed binding. A shadowing variable, a resolved
+         * receiver or a different use with the same spelling keeps its error. */
         private fun use(e: FirQualifiedAccessExpression) {
-            if (e.explicitReceiver != null) return
             val ref = e.calleeReference as? FirErrorNamedReference ?: return
-            val cascade = lookup(ref.name) ?: return
+            val cascade = if (e.explicitReceiver == null) {
+                lookup(ref.name)
+            } else {
+                val receiver = receiverOf(e) ?: return
+                if (receiver.resolvedType !is ConeErrorType) return
+                failed[symbolOf(receiver)]
+            } ?: return
             val src = ref.source ?: return
             cascade.uses += src.startOffset to src.endOffset
         }
@@ -206,7 +221,7 @@ internal object DestructuringCascade {
             val iterator = locals[symbolOf(receiverOf(init))]?.takeIf { it.name == SpecialNames.ITERATOR }
             val expression = if (iterator != null) receiverOf(iterator.initializer ?: return null) ?: return null else init
             if (!failed(expression)) return null
-            // where `COMPONENT_FUNCTION_MISSING` is reported: `FirDestructuringDeclarationChecker` takes the iterable when the `next()` call's source is the `for`,
+            // where the component error is reported: `FirDestructuringDeclarationChecker` takes the iterable when the `next()` call's source is the `for`,
             // otherwise the initializer (with LightTree the `next()` call, whose source is the `in` expression)
             val position = if (init.source?.elementType == KtNodeTypes.FOR) {
                 receiverOf(locals[symbolOf(receiverOf(init))]?.initializer ?: return null) ?: return null
