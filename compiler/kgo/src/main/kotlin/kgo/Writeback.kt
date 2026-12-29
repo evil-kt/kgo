@@ -24,7 +24,17 @@ private data class Binding(val get:IrSimpleFunction,val put:IrSimpleFunction,val
 private data class Place(val read:()->IrExpression, val replace:(IrExpression)->IrExpression)
 private class Invalid(val at:IrExpression,val reason:String):Exception(reason)
 
-fun lowerGoAssignments(fe:FrontendResult.Success, stubs:Set<Path>, markerFile:Path):Boolean {
+fun lowerGoAssignments(fe: FrontendResult.Success, stubs: Set<Path>, markerFile: Path): Boolean =
+    lowerGoAssignments(fe, stubs, markerFile) { System.err.println(it.render()) }
+
+/** Shared IR checks for the joint compiler and in-memory analysis. */
+fun lowerGoAssignments(
+    fe: FrontendResult.Success,
+    stubs: Set<Path>,
+    markerFile: Path,
+    report: (gokotlin.frontend.Diagnostic) -> Unit,
+): Boolean {
+    linkInheritedCalls(fe.irModule)
     val files=fe.irModule.files
     val marker=files.first{it.fileEntry.name==markerFile.toString()}.declarations.filterIsInstance<IrClass>().single{it.name.asString()=="GoStruct"}
     val bindings=mutableMapOf<IrProperty,Binding>()
@@ -233,7 +243,10 @@ fun lowerGoAssignments(fe:FrontendResult.Success, stubs:Set<Path>, markerFile:Pa
             ok=false
             val offset=bad.at.startOffset.coerceAtLeast(0)
             val f=file.fileEntry
-            System.err.println("${f.name}:${f.getLineNumber(offset)+1}:${f.getColumnNumber(offset)+1}: error: KGO_WRITEBACK: ${bad.reason}")
+            report(gokotlin.frontend.Diagnostic(
+                gokotlin.frontend.Severity.ERROR, f.name, f.getLineNumber(offset) + 1,
+                f.getColumnNumber(offset) + 1, "KGO_WRITEBACK: ${bad.reason}", "KGO_WRITEBACK",
+            ))
         }
     }
     // The projection's primary fields and virtual base have no Go storage.

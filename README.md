@@ -18,6 +18,8 @@ cd kgo
 
 kgo 贡献者基于 [gokotlin 0.12.0-alpha](https://github.com/CaspianVahagn/gokotlin/tree/a46fe607bed82678004a56287036fe12f9c26b4d) 修改了本文档和项目源码。保留原始提交、[Apache 2.0 许可](LICENSE)、[项目通知](NOTICE)和[第三方来源](THIRD_PARTY.md)。旧构建工具、历史文档、IDE 插件和模块路径迁移见[维护范围](docs/maintenance.md)。
 
+编译器宿主可以按需构建 [kCore 适配器](compiler/kcore/README.md)，在同一次 K2 分析里读取声明、类型、引用和诊断，并继续处理经过 Go 写回检查的 IR。日常 `go build` 和 `./kgo` 沿用原有入口。
+
 [十项平台差异与决策记录](docs/adr/0056-kotlin-go-diagnostics.md)列出三项诊断修复和七项保留行为。`./kgo diagnostics --list` 查看清单，`./kgo diagnostics --race --vet` 逐项验证 Go 行为。使用对应版本的 `--js-stdlib /path/to/kotlin-stdlib-js-2.5.0.klib` 可加入 JVM 和 JS 对照。
 
 ## 模块和类型投影

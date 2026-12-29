@@ -62,28 +62,11 @@ private fun compileModule(args: Array<String>) {
     fe.diagnostics.filter { !it.file.orEmpty().startsWith("<stdlib>") || it.severity.name == "ERROR" }
         .forEach { System.err.println(it.render()) }
     if (fe !is FrontendResult.Success) exitProcess(1)
-    // K2 forbids the external modifier on fun interfaces. Resolve native
-    // SAM conversions normally, then mark only binder-generated callback
-    // symbols as external before any Go lowering examines them.
-    val bindingPaths = bindings.files.map { it.toString() }.toSet()
-    for (file in fe.irModule.files) if (file.fileEntry.name in bindingPaths) {
-        for (c in file.declarations.filterIsInstance<IrClass>()) {
-            if (c.isFun && GoStub.annotation(c)?.let { GoStub.argument(it, "shape") } == "func") {
-                c.isExternal = true
-                for (f in c.declarations.filterIsInstance<IrSimpleFunction>()) {
-                    if (GoStub.annotation(f) != null) {
-                        f.isExternal = true
-                        f.body = null
-                    }
-                }
-            }
-        }
-    }
+    prepareGoSignatures(fe, bindings.files.toSet())
     val libraries = headers.map { path -> fe.irModule.files.single { it.fileEntry.name == path.toString() } }
     val publish = Files.exists(Path.of(args[1]).resolveSibling("publish"))
     val publicApi = if (publish) fe.userFiles.associateWith { ModuleHeader.of(it) } else emptyMap()
     val traceNames = fe.userFiles.associateWith(::TraceNames)
-    linkInheritedCalls(fe.irModule)
     if (!lowerGoAssignments(fe, stubs.toSet(), Path.of(args[1]))) exitProcess(1)
     LocalDelegates(fe.irBuiltIns.unitType).lower(fe.userFiles)
     NullableSpecialization(fe.userFiles.toSet()).lower()
@@ -140,5 +123,26 @@ private fun compileModule(args: Array<String>) {
         val lowered = if (usesRuntime) traceNames.getValue(irFile).attach(states, index, reserved) else states
         if (System.getenv("KGO_DUMP_AST") == "1") System.err.println(Printer().print(lowered))
         Files.writeString(out, Wire(src).encode(lowered))
+    }
+}
+
+/** Go SAM types must be resolved by K2 before their external flags are restored. */
+fun prepareGoSignatures(fe: FrontendResult.Success, bindingFiles: Set<Path>) {
+    // K2 forbids the external modifier on fun interfaces. Resolve native
+    // SAM conversions normally, then mark only binder-generated callback
+    // symbols as external before any Go lowering examines them.
+    val bindingPaths = bindingFiles.map { it.toString() }.toSet()
+    for (file in fe.irModule.files) if (file.fileEntry.name in bindingPaths) {
+        for (c in file.declarations.filterIsInstance<IrClass>()) {
+            if (c.isFun && GoStub.annotation(c)?.let { GoStub.argument(it, "shape") } == "func") {
+                c.isExternal = true
+                for (f in c.declarations.filterIsInstance<IrSimpleFunction>()) {
+                    if (GoStub.annotation(f) != null) {
+                        f.isExternal = true
+                        f.body = null
+                    }
+                }
+            }
+        }
     }
 }

@@ -4,6 +4,9 @@
 package gokotlin.frontend
 
 import java.nio.file.Path
+import org.jetbrains.kotlin.KtIoFileSourceFile
+import org.jetbrains.kotlin.fir.declarations.FirFile
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
 
 data class FrontendOptions(
     /** Diagnostic and dump paths are rendered relative to this directory when the file lies below it. */
@@ -27,5 +30,30 @@ object FrontendBridge {
      */
     @Synchronized
     fun analyze(sources: List<Path>, options: FrontendOptions = FrontendOptions()): FrontendResult =
-        Pipeline.run(sources, options)
+        Pipeline.run(
+            sources.map { KtIoFileSourceFile(it.toFile()) },
+            options.stubSources.map { KtIoFileSourceFile(it.toFile()) },
+            options,
+        )
+
+    /**
+     * Analyze a prepared Go module with the same stdlib, checkers and IR path
+     * as a normal build. The callback borrows resolved FIR for this call only.
+     * Sources and headers use distinct logical paths, never temporary files.
+     */
+    @Synchronized
+    fun analyzeSources(
+        module: String,
+        sources: Map<String, String>,
+        headers: Map<String, String>,
+        registrars: List<FirExtensionRegistrar> = emptyList(),
+        resolved: (List<FirFile>) -> Unit,
+    ): FrontendResult {
+        require(sources.keys.none { it in headers }) { "Conflicting source and binding paths" }
+        return Pipeline.run(
+            sources.map { (file, text) -> TextSourceFile(file, text) },
+            headers.map { (file, text) -> TextSourceFile(file, text) },
+            FrontendOptions(moduleName = module), registrars, resolved,
+        )
+    }
 }

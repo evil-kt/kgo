@@ -4,7 +4,7 @@
 package gokotlin.frontend
 
 import org.jetbrains.kotlin.CoreEnvironmentDeprecation
-import org.jetbrains.kotlin.KtIoFileSourceFile
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
 import org.jetbrains.kotlin.KtSourceFile
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
 import org.jetbrains.kotlin.builtins.KotlinBuiltIns
@@ -94,11 +94,15 @@ internal object Pipeline {
     }
 
     @OptIn(CompilerConfiguration.Internals::class, MessageCollectorAccess::class, SessionConfiguration::class)
-    fun run(sources: List<Path>, options: FrontendOptions): FrontendResult {
+    fun run(
+        userSources: List<KtSourceFile>,
+        stubFiles: List<KtSourceFile>,
+        options: FrontendOptions,
+        registrars: List<FirExtensionRegistrar> = emptyList(),
+        resolved: ((List<FirFile>) -> Unit)? = null,
+    ): FrontendResult {
         val diagnostics = DiagnosticsCollectorImpl()
         val reporter = ExternalInterfaceChecks(diagnostics) // P-322: what the frontend and fir2ir report into
-        val userSources: List<KtSourceFile> = sources.map { KtIoFileSourceFile(it.toFile()) }
-        val stubFiles: List<KtSourceFile> = options.stubSources.map { KtIoFileSourceFile(it.toFile()) }
         val files: List<KtSourceFile> = (if (options.includeStdlib) StdlibSources.files() else emptyList()) + stubFiles + userSources
         var firFiles: List<FirFile> = emptyList() // the resolved user files, once there are any (P-193: dropping the cascade of a failed destructuring)
         var clashes: List<PrivateClassClash.Clash> = emptyList() // P-240: classes of one name in several files, one of them private
@@ -134,7 +138,7 @@ internal object Pipeline {
             val sessions = prepareWasmSessions(
                 files, configuration, moduleName, emptyList(),
                 DependencyListForCliModule.build(moduleName) {},
-                emptyList(),
+                registrars,
                 { false }, { _, _ -> true }, null,
             )
             // Kotlin/Go keeps the component of generic arrays at runtime.
@@ -144,8 +148,12 @@ internal object Pipeline {
                 source.session.register(FirGenericArrayClassLiteralSupport::class, FirGenericArrayClassLiteralSupport.Enabled)
             }
             val outputs = sessions.map { buildResolveAndCheckFirViaLightTree(it.session, it.files, reporter, null) }
+            val allFir = outputs.flatMap { it.fir }
             val userPathSet = userSources.mapTo(HashSet()) { it.path }
-            firFiles = outputs.flatMap { it.fir }.filter { it.sourceFile?.path in userPathSet }
+            firFiles = allFir.filter { it.sourceFile?.path in userPathSet }
+            // A failed edit still has useful declarations and references. Observe
+            // once, before fir2ir mutates any initializer or purges FIR bodies.
+            resolved?.invoke(allFir)
             // P-240 (GK-062): reported instead of what the frontend makes of the clash, also when it reports nothing (one Go name for two types)
             clashes = runCatching { PrivateClassClash.find(firFiles) }.getOrDefault(emptyList())
             if (clashes.isNotEmpty()) return FrontendResult.Failure(fail(clashes.flatMap { clashDiagnostics(it, options) }).diagnostics.sortedWith(compareBy({ it.file ?: "" }, { it.line }, { it.col })))
@@ -185,7 +193,7 @@ internal object Pipeline {
             val forms = SourceFormsCollector.collect(userFiles, constDrafts) // P-247: KDoc and constants as written
             return FrontendResult.Success(ir.irModuleFragment, ir.irBuiltIns, ir.symbolTable, userFiles, collect(diagnostics, options, firFiles), forms)
         } catch (e: Throwable) {
-            if (e is VirtualMachineError) throw e
+            if (e is VirtualMachineError || e is java.util.concurrent.CancellationException) throw e
             return fail(listOf(Diagnostic(Severity.ERROR, null, 0, 0, "internal compiler error: $e\n" + e.stackTrace.take(15).joinToString("\n") { "    at $it" }, "INTERNAL")))
         }
     }
