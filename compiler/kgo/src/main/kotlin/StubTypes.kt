@@ -253,6 +253,7 @@ class OpaqueTypes {
  * written bare unless the package declares a type of the same name, then fully qualified.
  */
 class TypeMapper(private val index: PackageIndex, private val pkg: String, private val shadowed: Set<String>, private val opaque: OpaqueTypes) {
+    var literal: ((TypeRef) -> String)? = null
     /** The type parameters in scope: a `typeparam` reference is one of them. */
     var typeParams: Set<String> = emptySet()
 
@@ -277,7 +278,7 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
             return "${std("List", "kotlin.collections")}<${map(t.elem, POS_ELEMENT)}>"
         }
         if (k == "map") {
-            if (index.native(pkg)) return "kotlin.go.GoMap<${map(t.key!!, POS_ELEMENT)}, ${map(t.elem!!, POS_ELEMENT)}>"
+            if (index.native(pkg)) return "kotlin.go.GoMap<${sliceElement(t.key!!)}, ${sliceElement(t.elem!!)}>"
             val kind = if (pos == POS_FIELD) "MutableMap" else "Map"
             return "${std(kind, "kotlin.collections")}<${map(t.key!!, POS_ELEMENT)}, ${map(t.elem!!, POS_ELEMENT)}>"
         }
@@ -298,8 +299,9 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
             throw Unmappable("an interface type written in place")
         }
         if (k == "struct") {
+            if (t.sealed || t.fields.any { it.embedded }) throw Unmappable("an anonymous struct with private or embedded fields")
             if (t.fields.isEmpty()) return std("Unit")
-            throw Unmappable("an anonymous struct type")
+            return literal?.invoke(t) ?: throw Unmappable("an anonymous struct type")
         }
         throw Unmappable("type kind '${t.kind}'")
     }
@@ -330,13 +332,6 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
         return "${std("List", "kotlin.collections")}<$element>"
     }
 
-    /** P-160: [t] is a defined func type of the package of the stub, or an alias of one, not generic. */
-    fun isOwnFuncType(t: TypeRef): Boolean {
-        if (t.kind != "named" || t.pkg != pkg || t.args.isNotEmpty()) return false
-        val d = index.type(t.pkg, t.name) ?: return false
-        return isFuncType(d)
-    }
-
     private fun nullable(text: String, pos: Int): String = if (pos == POS_ELEMENT || pos == POS_RECEIVED || pos == POS_PARAM) text else "$text?"
 
     private fun nullablePointer(text: String, pos: Int): String = if (pos == POS_ELEMENT || pos == POS_RECEIVED) text else "$text?"
@@ -355,7 +350,8 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
         if (name == "float32") return std("Float")
         if (name == "float64" || name == "untyped float") return std("Double")
         if (name == "rune") return std("Char")
-        if (name == "complex64" || name == "complex128" || name == "untyped complex") throw Unmappable("complex numbers have no Kotlin type")
+        if (name == "complex64") return "kotlin.go.GoComplex64"
+        if (name == "complex128" || name == "untyped complex") return "kotlin.go.GoComplex128"
         if (name == "unsafe.Pointer") throw Unmappable("unsafe.Pointer has no Kotlin type")
         throw Unmappable("basic type '$name'")
     }
@@ -372,6 +368,8 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
             return "${std("Sequence", "kotlin.sequences")}<${if (args.size == 2) "${std("Pair")}<${args[0]}, ${args[1]}>" else args[0]}>"
         }
         val decl = index.type(t.pkg, t.name)
+        if (index.native(pkg) && index.fact(t.pkg, t.name)?.noCopy == true)
+            throw Unmappable("${t.pkg}.${t.name} contains a lock or noCopy marker; use a pointer")
         if (decl == null) opaque.add(t.pkg, t.name, t.args.size, t.pkgName)
         val args = if (t.args.isEmpty()) "" else t.args.joinToString(", ", "<", ">") { map(it, POS_ELEMENT) }
         val text = stubQualified(t.pkg, t.name, pkg) + args
@@ -469,8 +467,8 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
             return nullablePointer(stubQualified(e.pkg, pointer, pkg) + args, pos)
         }
         if (e.kind == "basic") return map(e, POS_ELEMENT) + "?"
-        if (e.kind == "slice" && index.native(pkg))
-            return nullablePointer("kotlin.Ptr<${map(e, POS_ELEMENT)}>", pos)
+        if (index.native(pkg) && e.kind in setOf("slice", "map", "struct", "pointer"))
+            return nullablePointer("kotlin.Ptr<${map(e, POS_RESULT)}>", pos)
         if (e.kind == "slice") return nullablePointer("${std("MutableList", "kotlin.collections")}<${map(e.elem!!, POS_ELEMENT)}>", pos)
         if (e.kind == "named") {
             if (e.pkg.isEmpty()) throw Unmappable("pointer to the predeclared type '${e.name}'")
@@ -582,7 +580,7 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
                 val c = conv(e)
                 return if (c.isEmpty()) "" else "!*" + e.name
             }
-            if (e.kind == "slice") return if (conv(e).isEmpty()) "" else "!"
+            if (e.kind == "slice" || index.native(pkg) && e.kind in setOf("map", "struct", "pointer")) return if (conv(e).isEmpty()) "" else "!"
             if (e.kind == "typeparam") return ""
             return "!"
         }
@@ -601,7 +599,11 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
             if (c == "val") return "vals"
             return "!"
         }
-        if (k == "map") return if (conv(t.key!!).isEmpty() && conv(t.elem!!).isEmpty()) "" else "!"
+        if (k == "map") {
+            fun stored(x: TypeRef) = conv(x).isEmpty() ||
+                index.native(pkg) && x.kind == "basic" && x.name in setOf("int32", "uint32", "uintptr")
+            return if (stored(t.key!!) && stored(t.elem!!)) "" else "!"
+        }
         if (k == "chan") return if (conv(t.elem!!).isEmpty() || (t.dir == "recv" && conv(t.elem) == "val")) "" else "!"
         if (k == "func") return funcConv(t)
         if (k == "array") return arrayToken(t)
@@ -746,5 +748,5 @@ class TypeMapper(private val index: PackageIndex, private val pkg: String, priva
 
 private val PLAIN_BASICS = listOf(
     "int", "int8", "int16", "int64", "uint", "uint8", "byte", "uint16", "uint64", "float32", "float64", "rune", "bool", "string", "untyped int", "untyped rune", "untyped float",
-    "untyped string", "untyped bool",
+    "untyped string", "untyped bool", "complex64", "complex128",
 )

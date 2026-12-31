@@ -52,7 +52,7 @@ func (c *moduleCatalog) expandReferences(m *projectModule, tests bool) error {
 		if !tests && src.test || src.err != nil {
 			continue
 		}
-		data, err := os.ReadFile(src.file)
+		data, err := sourceBytes(src.file)
 		if err != nil {
 			return err
 		}
@@ -75,7 +75,7 @@ func (c *moduleCatalog) expandReferences(m *projectModule, tests bool) error {
 		if strings.ContainsAny(src.file, "\r\n") {
 			return fmt.Errorf("line break in source path")
 		}
-		input += src.file + "\n"
+		input += sourcePath(src.file) + "\n"
 		fmt.Fprintf(h, "%q %x\n", src.file, sha256.Sum256(data))
 		entries = append(entries, src)
 	}

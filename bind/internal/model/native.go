@@ -21,6 +21,7 @@ type Source struct {
 	Line      int    `json:"line"`
 	Column    int    `json:"column"`
 	Signature string `json:"signature"`
+	NonNil    bool   `json:"nonNil,omitempty"`
 }
 
 type TypeInfo struct {
@@ -28,6 +29,7 @@ type TypeInfo struct {
 	Name           string   `json:"name"`
 	Kind           string   `json:"kind"`
 	Comparable     bool     `json:"comparable"`
+	NoCopy         bool     `json:"noCopy,omitempty"`
 	ValueMethods   []string `json:"valueMethods,omitempty"`
 	PointerMethods []string `json:"pointerMethods,omitempty"`
 }

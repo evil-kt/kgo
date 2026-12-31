@@ -26,9 +26,9 @@ class BindPackage(
     val localImplementers: Map<String, List<String>> = emptyMap(),
 )
 
-class NativeSource(val name: String, val file: String, val line: Int, val column: Int, val signature: String)
+class NativeSource(val name: String, val file: String, val line: Int, val column: Int, val signature: String, val nonNil: Boolean = false)
 class NativeTypeInfo(val path: String, val name: String, val kind: String, val comparable: Boolean,
-                     val valueMethods: List<String>, val pointerMethods: List<String>)
+                     val valueMethods: List<String>, val pointerMethods: List<String>, val noCopy: Boolean = false)
 
 class BindType(
     val name: String,
@@ -76,7 +76,12 @@ class BindFunc(val name: String, val variadic: Boolean, val doc: String, val typ
 
 class BindParam(val name: String, val type: TypeRef)
 
-class BindTypeParam(val name: String, val constraint: TypeRef)
+class BindTypeParam(
+    val name: String,
+    val constraint: TypeRef,
+    val terms: List<Term>? = null,
+    val comparableOnly: Boolean = false,
+)
 
 class BindImplements(val iface: String, val viaPointer: Boolean)
 
@@ -132,10 +137,10 @@ private fun readPackage(m: JsonObject): BindPackage {
         native?.let { data -> bindList(data, "types").map { t ->
             NativeTypeInfo(bindStr(t, "path"), bindStr(t, "name"), bindStr(t, "kind"), bindBool(t, "comparable"),
                 (t.get("valueMethods") as? JsonArray)?.items?.map { jsonItemText(it) } ?: emptyList(),
-                (t.get("pointerMethods") as? JsonArray)?.items?.map { jsonItemText(it) } ?: emptyList())
+                (t.get("pointerMethods") as? JsonArray)?.items?.map { jsonItemText(it) } ?: emptyList(), bindBool(t, "noCopy"))
         } },
         native?.let { data -> bindList(data, "sources").map { s ->
-            NativeSource(bindStr(s, "name"), bindStr(s, "file"), s.int("line") ?: 0, s.int("column") ?: 0, bindStr(s, "signature"))
+            NativeSource(bindStr(s, "name"), bindStr(s, "file"), s.int("line") ?: 0, s.int("column") ?: 0, bindStr(s, "signature"), bindBool(s, "nonNil"))
         } } ?: emptyList(),
         native?.let { bindList(it, "dependencies").map(::readPackage) } ?: emptyList(),
         (native?.get("kotlinPackage") as? JsonText)?.text,
@@ -188,7 +193,13 @@ private fun bindFieldOf(m: JsonObject): BindField = BindField(bindStr(m, "name")
 
 private fun bindParamOf(m: JsonObject): BindParam = BindParam(bindStr(m, "name"), typeRefOf(bindObject(m.get("type"), "param type")))
 
-private fun bindTypeParamOf(m: JsonObject): BindTypeParam = BindTypeParam(bindStr(m, "name"), typeRefOf(bindObject(m.get("constraint"), "constraint")))
+private fun bindTerm(m: JsonObject) = Term(bindBool(m, "tilde"), typeRefOf(bindObject(m.get("type"), "term type")))
+
+private fun bindTypeParamOf(m: JsonObject): BindTypeParam = BindTypeParam(
+    bindStr(m, "name"), typeRefOf(bindObject(m.get("constraint"), "constraint")),
+    (m.get("terms") as? JsonArray)?.items?.map { bindTerm(bindObject(it, "term")) },
+    bindBool(m, "comparableOnly"),
+)
 
 private fun bindMethodOf(m: JsonObject): BindMethod = BindMethod(
     bindStr(m, "name"), bindBool(m, "pointerRecv"), bindBool(m, "variadic"), bindStr(m, "doc"), bindList(m, "params").map { bindParamOf(it) }, bindList(m, "results").map { bindParamOf(it) },
@@ -211,7 +222,7 @@ private fun typeRefOf(m: JsonObject): TypeRef {
     if (u is JsonArray) {
         for (group in u.items) {
             if (group !is JsonArray) throw StubGenException("bind JSON: a union is not a list")
-            unions.add(group.items.map { t -> val tm = bindObject(t, "term"); Term(bindBool(tm, "tilde"), typeRefOf(bindObject(tm.get("type"), "term type"))) })
+            unions.add(group.items.map { bindTerm(bindObject(it, "term")) })
         }
     }
     return TypeRef(

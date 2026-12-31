@@ -40,6 +40,7 @@ package gokotlin
  */
 @Target(
     AnnotationTarget.CLASS, AnnotationTarget.FUNCTION, AnnotationTarget.PROPERTY, AnnotationTarget.CONSTRUCTOR,
+    AnnotationTarget.TYPE,
 )
 public annotation class GoName(
     val name: String = "",
@@ -59,9 +60,15 @@ public annotation class GoName(
     val comparable: Boolean = false,
     /** Physical method count for native interfaces. A missing member cannot be ignored. */
     val methodCount: Int = 0,
-    /** Input/result conversions when K2 converts a lambda to a defined Go func. */
+    /** Input/result conversions for a defined Go func or an expanded Go function alias. */
     val callback: String = "",
+    /** Physical underlying type for matching a defined Go type against ~T. */
+    val underlying: String = "",
 )
+
+/** Alternatives verified by Go, preserved on the corresponding K2 type parameter. */
+@Target(AnnotationTarget.TYPE_PARAMETER)
+public annotation class GoTypeSet(val terms: String)
 
 /**
  * The Go named type behind a plain Kotlin type that a binding stub writes as a typealias (`typealias H = @GoNamedType("gin", ...) Map<String, Any?>`, ADR-0013): a

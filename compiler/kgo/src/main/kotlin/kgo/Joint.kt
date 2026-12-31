@@ -119,6 +119,8 @@ private fun compileModule(args: Array<String>) {
         // that use Kotlin file names without Go's _test suffix.
         if (file.test) Files.writeString(out.resolveSibling(out.fileName.toString() + ".test"), "")
         if (publish && !file.test) Files.writeString(out.resolveSibling(out.fileName.toString() + ".api"), publicApi.getValue(irFile))
+        val immutable = gen.immutableGlobals(irFile)
+        if (immutable.isNotEmpty()) Files.write(out.resolveSibling(out.fileName.toString() + ".vals"), immutable)
         val states = StateMachines(file).lower()
         val lowered = if (usesRuntime) traceNames.getValue(irFile).attach(states, index, reserved) else states
         if (System.getenv("KGO_DUMP_AST") == "1") System.err.println(Printer().print(lowered))

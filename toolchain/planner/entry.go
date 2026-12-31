@@ -67,7 +67,7 @@ func kotlinPackages(root, module string) ([]*kotlinUnit, error) {
 	byDir := make(map[string]*kotlinUnit)
 	hasKotlin := false
 	requested := map[string]bool{}
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err := sourceWalk(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -87,8 +87,19 @@ func kotlinPackages(root, module string) ([]*kotlinUnit, error) {
 		}
 		isKT := strings.HasSuffix(n, ".kt")
 		dir := filepath.Dir(path)
-		if strings.HasSuffix(n, "_test.kt") && !loadTests() {
-			return nil
+		var b []byte
+		if isKT {
+			if strings.HasSuffix(n, "_test.kt") && !loadTests() || sourcePath(path) == "" {
+				return nil
+			}
+			b, err = sourceBytes(path)
+			if err != nil {
+				return err
+			}
+			ok, e := matchKotlin(targetContext, path, b)
+			if e != nil || !ok {
+				return e
+			}
 		}
 		if !isKT {
 			if !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") && !loadTests() {
@@ -123,10 +134,6 @@ func kotlinPackages(root, module string) ([]*kotlinUnit, error) {
 			return nil
 		}
 		hasKotlin = true
-		b, e := os.ReadFile(path)
-		if e != nil {
-			return e
-		}
 		header, err := readHeader(b)
 		if err != nil {
 			return fmt.Errorf("%s: %w", path, err)
@@ -154,7 +161,7 @@ func kotlinPackages(root, module string) ([]*kotlinUnit, error) {
 	var units []*kotlinUnit
 	for _, u := range byDir {
 		if len(u.kt) == 0 {
-			f, e := parser.ParseFile(token.NewFileSet(), u.gofiles[0], nil, parser.PackageClauseOnly)
+			f, e := parseGo(token.NewFileSet(), u.gofiles[0], parser.PackageClauseOnly)
 			if e != nil {
 				return nil, e
 			}
@@ -205,6 +212,10 @@ func kotlinScalar(x ast.Expr) string {
 			return "Float"
 		case "float64":
 			return "Double"
+		case "complex64":
+			return "kotlin.go.GoComplex64"
+		case "complex128":
+			return "kotlin.go.GoComplex128"
 		}
 	}
 	return ""
@@ -257,7 +268,7 @@ func kotlinStubs(u *kotlinUnit) ([]byte, error) {
 		fmt.Fprintf(&b, "package %s\n", u.pkg)
 	}
 	for _, path := range u.gofiles {
-		file, err := parser.ParseFile(localSet, path, nil, parser.SkipObjectResolution)
+		file, err := parseGo(localSet, path, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}
@@ -285,7 +296,7 @@ func kotlinStubs(u *kotlinUnit) ([]byte, error) {
 	// Only the signatures of ordinary same-package Go test helpers
 	// enter a test compilation. Go owns the external package's namespace.
 	for _, file := range u.testGo {
-		tree, err := parser.ParseFile(localSet, file, nil, parser.SkipObjectResolution)
+		tree, err := parseGo(localSet, file, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}
@@ -370,7 +381,10 @@ func compileUnits(root, dir string, units []*kotlinUnit, publish bool) error {
 				}
 			}
 		}
-		lines := append([]string{u.pkg, u.path, u.name, u.gen, stub}, u.kt...)
+		lines := []string{u.pkg, u.path, u.name, u.gen, stub}
+		for _, source := range u.kt {
+			lines = append(lines, sourcePath(source))
+		}
 		for _, line := range lines {
 			if strings.ContainsAny(line, "\r\n") {
 				return fmt.Errorf("line breaks in paths are unsupported")

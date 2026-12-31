@@ -81,6 +81,69 @@ func linkUnits(job moduleJob, units []*kotlinUnit, exports map[string][]*kotlinU
 	return units, nil
 }
 
+func preparedUnits(job moduleJob, exports map[string][]*kotlinUnit) ([]*kotlinUnit, error) {
+	units, err := kotlinPackages(job.Root, job.Path)
+	if err != nil || len(units) == 0 {
+		return units, err
+	}
+	return linkUnits(job, units, exports)
+}
+
+// Resolve dependencies with the same planner, ABI headers and compiler as
+// produce. Do not run K2 for the edited module until the IDE consumes it.
+func workspaceInputs(root, dir string, plan modulePlan) error {
+	exports := map[string][]*kotlinUnit{}
+	for i, job := range plan.Modules {
+		if err := seedGroup(plan.Modules, i, dir, exports); err != nil {
+			return err
+		}
+		activeJob = &plan.Modules[i]
+		units, err := preparedUnits(job, exports)
+		if err != nil {
+			return err
+		}
+		if job.Root == root {
+			files := map[string]string{}
+			for _, u := range units {
+				if u.external {
+					continue
+				}
+				for _, path := range u.kt {
+					rel, e := filepath.Rel(root, path)
+					if e != nil || !filepath.IsLocal(rel) {
+						return fmt.Errorf("bad module source %s", path)
+					}
+					data, e := sourceBytes(path)
+					if e != nil {
+						return e
+					}
+					files[filepath.ToSlash(rel)] = string(data)
+				}
+			}
+			headers, e := bindingHeaders(units)
+			if e != nil {
+				return e
+			}
+			return json.NewEncoder(os.Stdout).Encode(map[string]any{
+				"module": job.Path, "sources": files, "headers": headers, "imports": job.Imports,
+			})
+		}
+		work := filepath.Join(dir, fmt.Sprintf("lib%d", i))
+		if err = os.Mkdir(work, 0700); err != nil {
+			return err
+		}
+		if err = compileUnits(job.Root, work, units, true); err != nil {
+			return fmt.Errorf("module %s: %w", job.Path, err)
+		}
+		api, err := libraryAPI(units)
+		if err != nil {
+			return err
+		}
+		exports[job.Path] = api
+	}
+	return fmt.Errorf("no Kotlin sources selected in %s", root)
+}
+
 func produce(root, dir string) error {
 	var plan modulePlan
 	if path := os.Getenv("KGO_MODULE_PLAN"); path != "" {
@@ -101,6 +164,10 @@ func produce(root, dir string) error {
 		plan.Project = root
 		plan.Modules = []moduleJob{{Path: f.Module.Mod.Path, Root: root, Tests: loadTests()}}
 	}
+	sourceFiles = plan.Inputs
+	if err := prepareOverlay(dir); err != nil {
+		return err
+	}
 	activePlan = &plan
 	defer func() { activePlan = nil; activeJob = nil }()
 	publish := map[string]bool{}
@@ -110,7 +177,11 @@ func produce(root, dir string) error {
 		}
 	}
 	exports := map[string][]*kotlinUnit{}
+	var groupUnits []*kotlinUnit
 	for i, job := range plan.Modules {
+		if err := seedGroup(plan.Modules, i, dir, exports); err != nil {
+			return err
+		}
 		if job.target() != root && !hasModuleSupport() {
 			return fmt.Errorf("multiple modules need a MixGo host supporting %s", protocol.FeatureModules)
 		}
@@ -118,16 +189,12 @@ func produce(root, dir string) error {
 		if os.Getenv("KGO_TRACE") == "1" {
 			fmt.Fprintf(os.Stderr, "kgo: module %s (imports %v, tests %t)\n", job.Path, job.Imports, job.Tests)
 		}
-		units, err := kotlinPackages(job.Root, job.Path)
+		units, err := preparedUnits(job, exports)
 		if err != nil {
 			return err
 		}
 		if len(units) == 0 {
 			continue
-		}
-		units, err = linkUnits(job, units, exports)
-		if err != nil {
-			return err
 		}
 		work := filepath.Join(dir, fmt.Sprintf("module%d", i))
 		if err = os.Mkdir(work, 0700); err != nil {
@@ -160,6 +227,17 @@ func produce(root, dir string) error {
 					u.gofiles[i] = filepath.Join(u.dir, filepath.Base(src))
 				}
 			}
+		}
+		if job.Group != "" {
+			for _, unit := range units {
+				if !unit.external {
+					groupUnits = append(groupUnits, unit)
+				}
+			}
+			if i+1 < len(plan.Modules) && plan.Modules[i+1].Group == job.Group {
+				continue
+			}
+			units, groupUnits = groupUnits, nil
 		}
 		first := len(result.Units)
 		if err = planMixedPackages(job.target(), job.Path, dir, units); err != nil {

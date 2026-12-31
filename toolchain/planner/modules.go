@@ -23,6 +23,7 @@ import (
 // A plan is private to one invocation of the Kotlin launcher. Go remains
 // responsible for version selection and resolving module replacements.
 type modulePlan struct {
+	Inputs              map[string]string `json:",omitempty"`
 	Vendor, VendorMount string
 	Project             string
 	ModFile             string
@@ -30,6 +31,7 @@ type modulePlan struct {
 }
 type moduleJob struct {
 	Path, Root string
+	Group      string `json:",omitempty"` // non-empty for a cyclic component of Kotlin modules
 	Mount      string // private overlay destination for a module-cache source
 	Tests      bool
 	GoImports  map[string]bool // Go import path -> package qualifier requested
@@ -140,7 +142,7 @@ func (c *moduleCatalog) add(dir, name, modFile string, main, cached bool) (*proj
 		return old, nil
 	}
 	m := &projectModule{path: name, root: dir, mod: f, main: main, cached: cached}
-	if err := m.index(); err != nil {
+	if err := m.indexMode(c.maintenance); err != nil {
 		return nil, err
 	}
 	c.physical = nil
@@ -265,7 +267,7 @@ func (c *moduleCatalog) needsSource(m *projectModule, path string, tests bool) b
 					continue
 				}
 			}
-			tree, _ := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+			tree, _ := parseGo(token.NewFileSet(), file, parser.ImportsOnly)
 			if tree == nil {
 				continue
 			}
@@ -408,8 +410,10 @@ func (c *moduleCatalog) expand(m *projectModule, tests bool) error {
 
 // Index headers only. In particular, a syntax error in an unreferenced
 // workspace member is not a diagnostic in the selected Kotlin module.
-func (m *projectModule) index() error {
-	return filepath.WalkDir(m.root, func(file string, d fs.DirEntry, err error) error {
+func (m *projectModule) index() error { return m.indexMode(false) }
+
+func (m *projectModule) indexMode(maintenance bool) error {
+	return sourceWalk(m.root, func(file string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -427,7 +431,18 @@ func (m *projectModule) index() error {
 			return nil
 		}
 		if ktSource(d) {
-			b, e := os.ReadFile(file)
+			if sourcePath(file) == "" {
+				return nil
+			}
+			b, e := sourceBytes(file)
+			if e == nil && !maintenance {
+				ok, err := matchKotlin(targetContext, file, b)
+				if err != nil {
+					e = err
+				} else if !ok {
+					return nil
+				}
+			}
 			h := fileHeader{}
 			if e == nil {
 				h, e = readHeader(b)
@@ -564,7 +579,7 @@ func (c *moduleCatalog) edges(m *projectModule, tests bool) (map[string]bool, er
 			if ok, _ := targetContext.MatchFile(filepath.Dir(file), filepath.Base(file)); !c.maintenance && !ok {
 				continue
 			}
-			tree, _ := parser.ParseFile(token.NewFileSet(), file, nil, parser.ImportsOnly)
+			tree, _ := parseGo(token.NewFileSet(), file, parser.ImportsOnly)
 			if tree == nil {
 				continue
 			}
@@ -668,28 +683,21 @@ func (c *moduleCatalog) targets(cwd string, args []string) (map[string]bool, err
 
 func (c *moduleCatalog) plan(roots map[string]bool, tests bool) (modulePlan, error) {
 	plan := modulePlan{Project: c.project, ModFile: c.modFile, Vendor: c.vendor}
-	state := map[string]int{}
+	// Tarjan emits dependency components first. A back edge is not yet a
+	// Go package cycle: Kotlin lowering can introduce or remove such edges.
+	index, low := map[string]int{}, map[string]int{}
+	stacked := map[string]bool{}
+	jobs := map[string]moduleJob{}
 	var stack []string
 	var visit func(*projectModule) error
 	visit = func(m *projectModule) error {
-		if state[m.path] == 2 {
+		if index[m.path] != 0 {
 			return nil
 		}
-		if state[m.path] == 1 {
-			cycle := stack[slices.Index(stack, m.path):]
-			if len(cycle) > 1 {
-				allKT := true
-				for _, id := range cycle {
-					allKT = allKT && c.modules[id].kotlin(false)
-				}
-				if allKT {
-					return fmt.Errorf("Kotlin module cycle: %s -> %s", strings.Join(cycle, " -> "), m.path)
-				}
-			}
-			return nil // Go diagnoses illegal native import cycles itself.
-		}
-		state[m.path] = 1
+		n := len(index) + 1
+		index[m.path], low[m.path] = n, n
 		stack = append(stack, m.path)
+		stacked[m.path] = true
 		job := moduleJob{Path: m.path, Root: m.root, Tests: tests && roots[m.path]}
 		if err := c.expand(m, job.Tests); err != nil {
 			return err
@@ -704,8 +712,13 @@ func (c *moduleCatalog) plan(roots map[string]bool, tests bool) (modulePlan, err
 		}
 		sort.Strings(names)
 		for _, dep := range names {
-			if e := visit(c.modules[dep]); e != nil {
-				return e
+			if index[dep] == 0 {
+				if err := visit(c.modules[dep]); err != nil {
+					return err
+				}
+				low[m.path] = min(low[m.path], low[dep])
+			} else if stacked[dep] {
+				low[m.path] = min(low[m.path], index[dep])
 			}
 			if edges[dep] {
 				job.Imports = append(job.Imports, dep)
@@ -713,10 +726,30 @@ func (c *moduleCatalog) plan(roots map[string]bool, tests bool) (modulePlan, err
 		}
 		if m.kotlin(job.Tests) {
 			job.GoImports = m.projection
-			plan.Modules = append(plan.Modules, job)
+			jobs[m.path] = job
 		}
-		state[m.path] = 2
-		stack = stack[:len(stack)-1]
+		if low[m.path] == n {
+			var component []string
+			for {
+				id := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				stacked[id] = false
+				if _, ok := jobs[id]; ok {
+					component = append(component, id)
+				}
+				if id == m.path {
+					break
+				}
+			}
+			sort.Strings(component)
+			for _, id := range component {
+				member := jobs[id]
+				if len(component) > 1 {
+					member.Group = component[0]
+				}
+				plan.Modules = append(plan.Modules, member)
+			}
+		}
 		return nil
 	}
 	for _, m := range c.order {

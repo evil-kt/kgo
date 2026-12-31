@@ -68,28 +68,68 @@ def run(core, version, folder):
                     "-XX:ActiveProcessorCount=4", "-Xmx2800m", "-cp", cp, "kgo.RegressionKt", *CASES],
                    cwd=work, env=env, check=True, timeout=300)
     worker = build_worker(core, version, deps)
-    project = work / "valid"
+    # Do not put generated headers in the module under test. kgo selects all
+    # Kotlin inputs in the module, including sources outside the config list.
+    project = shutil.copytree(HERE/"fixtures/container", work/"editor")
     original = (project / "Main.kt").read_text()
     manifest = project / "kcore.json"
     manifest.write_text(json.dumps({"target": "kgo", "name": "demo", "sources": ["Main.kt"],
                                     "bindings": ["kgobind.json"], "foreignSources": ["greeting/greeting.go"]}))
-    bindings = {str(p.relative_to(project/"bindings")): p.read_text() for p in (project/"bindings").rglob("*.kt")}
+    # Deliberately supply a stale snapshot. Live analysis must supersede it.
+    bindings = {"GoStruct.kt":"not valid Kotlin"}
     (project/"kgobind.json").write_text(json.dumps(bindings))
     cp = os.pathsep.join(map(str, [*worker, *deps]))
     overlay = original.replace(*EDITS["invalid"])
     before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
-    check = subprocess.run(["java", "-XX:ActiveProcessorCount=3", "-Xmx2400m", "-cp", cp,
-                            "kgo.kcore.WorkspaceKt", manifest], input=json.dumps({"Main.kt": overlay}),
-                           text=True, capture_output=True, timeout=180)
-    if check.returncode:
-        raise RuntimeError(check.stderr[-1800:])
-    model = json.loads(check.stdout)
+    def analyze(config, edits):
+        check = subprocess.run(["java", "-XX:ActiveProcessorCount=3", "-Xmx2400m", "-cp", cp,
+                                "kgo.kcore.WorkspaceKt", config], input=json.dumps(edits), env=env,
+                               text=True, capture_output=True, timeout=420)
+        if check.returncode:
+            raise RuntimeError(check.stderr[-1800:])
+        return json.loads(check.stdout)
+
+    model = analyze(manifest, {"Main.kt": overlay})
     if not any(d.get("code") == "KGO_WRITEBACK" for d in model["diagnostics"]):
         raise AssertionError(model["diagnostics"])
     targets = [item["origin"]["location"] for item in model["external"]["bindings"]
                if item["origin"]["spelling"] == "Parse"]
     if len(targets) != 3 or any(t["path"] != "greeting/greeting.go" for t in targets):
         raise AssertionError(targets)
+    go = "greeting/greeting.go"
+    edit = (project/go).read_text().replace('Welcome(name string) string { return "hello " + name }',
+                                           'Welcome(name int) string { return "changed" }')
+    broken = analyze(manifest, {"Main.kt": original, go: edit})
+    if not any(d.get("code") == "ARGUMENT_TYPE_MISMATCH" for d in broken["diagnostics"]):
+        raise AssertionError(broken["diagnostics"])
+    fixed = analyze(manifest, {"Main.kt": original.replace('welcome("Ada")', 'welcome(7)'), go: edit})
+    if any(d["error"] for d in fixed["diagnostics"]):
+        raise AssertionError(fixed["diagnostics"])
+    print("PASS stale binding ignored, unsaved Go and Kotlin documents share one module plan")
+
+    app = shutil.copytree(ROOT/"examples/modules", work/"modules")/"app"
+    config = app/"kcore.go.json"
+    config.write_text(json.dumps({"target":"kgo","name":"demo.local/app","sources":["Client.kt"]}))
+    libs = analyze(config, {"Client.kt": (app/"Client.kt").read_text()})
+    if any(d["error"] for d in libs["diagnostics"]):
+        raise AssertionError(libs["diagnostics"])
+    if not any(r["target"]["path"].endswith("/Score.kt") for r in libs["references"]):
+        raise AssertionError("Missing cross-module Kotlin reference")
+    print("PASS module declaration headers resolve demo.score.total without a saved snapshot")
+
+    typed = shutil.copytree(ROOT/"toolchain/tests/fixtures/typesets", work/"type-sets")
+    type_config = typed/"kcore.go.json"
+    type_config.write_text(json.dumps({"target":"kgo", "engine":"kgo", "sources":["Main.kt"]}))
+    valid = analyze(type_config, {})
+    if any(d["error"] for d in valid["diagnostics"]):
+        raise AssertionError(valid["diagnostics"])
+    source = "import go.sample.test.sets.api.keep\nfun bad() = keep(true)\n"
+    invalid = analyze(type_config, {"Main.kt":source})
+    errors = [d for d in invalid["diagnostics"] if d["error"]]
+    if (len(errors) != 1 or errors[0].get("code") != "KGO_TYPE_SET" or
+            errors[0]["span"]["path"] != "Main.kt" or errors[0]["span"]["start"] != source.index("keep(true)")):
+        raise AssertionError(errors)
+    print("PASS IDE checks inferred Go type sets at the Kotlin call site")
     if before != {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}:
         raise AssertionError("IDE analysis wrote into the project")
     print("PASS native IDE unsaved writeback, original Go locations, clean source tree")

@@ -18,6 +18,7 @@ import (
 type kotlinResult struct {
 	Trees       [][]byte
 	API         [][]byte
+	Immutable   [][]byte
 	Tests       []bool
 	Diagnostics []byte
 }
@@ -46,7 +47,7 @@ func kotlinKey(lib string, units []*kotlinUnit) ([32]byte, error) {
 			fmt.Fprintf(h, "header %q %x\n", f.name, sha256.Sum256(f.data))
 		}
 		for _, path := range u.kt {
-			data, err := os.ReadFile(path)
+			data, err := sourceBytes(path)
 			if err != nil {
 				return [32]byte{}, err
 			}
@@ -141,8 +142,13 @@ func compileKotlin(lib string, units []*kotlinUnit, jobs []string) error {
 		}
 		if raw, e := cacheRead(key); e == nil {
 			var result kotlinResult
-			if json.Unmarshal(raw, &result) == nil && len(result.Trees) == len(paths) && len(result.Tests) == len(paths) && len(result.API) == len(paths) && validTrees(result.Trees) {
+			if json.Unmarshal(raw, &result) == nil && len(result.Trees) == len(paths) && len(result.Tests) == len(paths) && len(result.API) == len(paths) && len(result.Immutable) == len(paths) && validTrees(result.Trees) {
 				for i, path := range paths {
+					if len(result.Immutable[i]) > 0 {
+						if err := os.WriteFile(path+".vals", result.Immutable[i], 0600); err != nil {
+							return err
+						}
+					}
 					if len(result.API[i]) > 0 {
 						if err := os.WriteFile(path+".api", result.API[i], 0600); err != nil {
 							return err
@@ -212,6 +218,11 @@ func compileKotlin(lib string, units []*kotlinUnit, jobs []string) error {
 				return e
 			}
 			result.API = append(result.API, api)
+			immutable, e := os.ReadFile(path + ".vals")
+			if e != nil && !os.IsNotExist(e) {
+				return e
+			}
+			result.Immutable = append(result.Immutable, immutable)
 		}
 		raw, e := json.Marshal(result)
 		if e != nil {

@@ -112,7 +112,7 @@ func (c *moduleCatalog) vendorModules() error {
 	for _, name := range names {
 		m := c.modules[name]
 		m.mod.Require = selected
-		if err := m.index(); err != nil {
+		if err := m.indexMode(c.maintenance); err != nil {
 			return err
 		}
 	}

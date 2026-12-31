@@ -86,7 +86,7 @@ func LocalCallables(pkg *packages.Package, kotlin string, provided map[string]bo
 			if !ok || sig.Recv() != nil || n == "init" || n == "main" || !localType(sig, known) {
 				continue
 			}
-			if !localCallable(sig.Params(), provided) && !localCallable(sig.Results(), provided) {
+			if sig.Results().Len() <= 3 && !localCallable(sig.Params(), provided) && !localCallable(sig.Results(), provided) {
 				continue
 			}
 			api.Funcs = append(api.Funcs, w.funcDecl(o))

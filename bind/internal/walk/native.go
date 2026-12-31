@@ -1,6 +1,8 @@
 package walk
 
 import (
+	"go/ast"
+	"go/token"
 	"go/types"
 	"sort"
 
@@ -128,6 +130,37 @@ func Native(p *packages.Package) *model.NativeInfo {
 		return a.Name < b.Name
 	})
 	sort.Slice(info.Sources, func(i, j int) bool { return info.Sources[i].Name < info.Sources[j].Name })
+	// A comment, convention or function name is not a non-null contract.
+	// Only propagate the fact from a single unconditional allocation.
+	allocations := map[string]bool{}
+	for _, file := range p.Syntax {
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !fn.Name.IsExported() || fn.Body == nil || len(fn.Body.List) != 1 || fn.Type.Results == nil || fn.Type.Results.NumFields() != 1 {
+				continue
+			}
+			ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+			if !ok || len(ret.Results) != 1 {
+				continue
+			}
+			switch x := ast.Unparen(ret.Results[0]).(type) {
+			case *ast.UnaryExpr:
+				// &*p is not an allocation.
+				_, literal := ast.Unparen(x.X).(*ast.CompositeLit)
+				allocations[fn.Name.Name] = x.Op == token.AND && literal
+			case *ast.FuncLit:
+				allocations[fn.Name.Name] = true
+			case *ast.CallExpr:
+				if id, ok := x.Fun.(*ast.Ident); ok && p.TypesInfo != nil {
+					b, ok := p.TypesInfo.Uses[id].(*types.Builtin)
+					allocations[fn.Name.Name] = ok && (b.Name() == "new" || b.Name() == "make")
+				}
+			}
+		}
+	}
+	for i := range info.Sources {
+		info.Sources[i].NonNil = allocations[info.Sources[i].Name]
+	}
 	return info
 }
 
@@ -160,11 +193,45 @@ func addLocation(info *model.NativeInfo, p *packages.Package, name string, o typ
 	info.Sources = append(info.Sources, model.Source{Name: name, File: at.Filename, Line: at.Line, Column: at.Column, Signature: signature})
 }
 
+// Look through embedded values and arrays only. A pointer to a lock is
+// itself safe to copy. Include unexported fields absent from the public API.
+func containsLock(t types.Type, seen map[types.Type]bool) bool {
+	t = types.Unalias(t)
+	if seen[t] {
+		return false
+	}
+	seen[t] = true
+	if named, ok := t.(*types.Named); ok {
+		obj := named.Obj()
+		if obj.Pkg() != nil && (obj.Pkg().Path() == "sync" || obj.Pkg().Path() == "sync/atomic") {
+			switch obj.Name() {
+			case "noCopy", "Mutex", "RWMutex", "Once", "Cond", "WaitGroup", "Map", "Pool", "Value":
+				return true
+			}
+		}
+		if obj.Name() == "noCopy" && types.NewMethodSet(types.NewPointer(named)).Lookup(nil, "Lock") != nil {
+			return true
+		}
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Array:
+		return containsLock(u.Elem(), seen)
+	case *types.Struct:
+		for i := 0; i < u.NumFields(); i++ {
+			if containsLock(u.Field(i).Type(), seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func nativeFact(obj *types.TypeName, full bool) model.TypeInfo {
 	fact := model.TypeInfo{Path: obj.Pkg().Path(), Name: obj.Name(), Comparable: types.Comparable(obj.Type()), Kind: "named"}
 	switch obj.Type().Underlying().(type) {
 	case *types.Struct:
 		fact.Kind = "struct"
+		fact.NoCopy = containsLock(obj.Type(), map[types.Type]bool{})
 	case *types.Interface:
 		fact.Kind = "interface"
 	case *types.Array:

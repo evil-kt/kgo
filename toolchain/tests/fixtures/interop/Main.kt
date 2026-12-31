@@ -39,6 +39,9 @@ fun checkAliases() {
 }
 
 fun checkInterfaces() {
+    val storage = checkNotNull(store())
+    storage.putOrThrow("answer", 42)
+    check(storage.putResult("answer", 0).isFailure)
     val p = person()
     check(plus(p, 35) == 42 && getName(p) == "worker")
     check(again(p)!!.add(1) == 8)
@@ -62,6 +65,9 @@ fun checkInterfaces() {
 }
 
 fun checkFunctions() {
+    val visitor: Visitor = { if (it == 42) null else sentinel }
+    check(callVisitor(visitor))
+    check(callVisitors(visitor, visitor))
     val offset = 2
     check(twice({ it+offset }, 38) == 42)
     val f: (Int)->Int = { it*2 }

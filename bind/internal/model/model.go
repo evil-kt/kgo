@@ -94,6 +94,11 @@ type Param struct {
 type TypeParam struct {
 	Name       string  `json:"name"`
 	Constraint TypeRef `json:"constraint"`
+	// Native bindings preserve the original constraint above. A non-nil
+	// list holds the alternatives that satisfy the entire type set, not
+	// merely one of its embedded unions. An empty list permits no type.
+	Terms          *[]Term `json:"terms,omitempty"`
+	ComparableOnly bool    `json:"comparableOnly,omitempty"`
 }
 
 // Implements records an in-scope interface satisfied by a named type.

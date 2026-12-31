@@ -91,9 +91,38 @@ func launch(args []string) error {
 		} // native Go reports mutually exclusive flags
 		modFile = absoluteFrom(cwd, modFile)
 	}
-	targetContext.GOROOT = sdk
-	if tags := goFlag(options, "-tags"); tags != "" {
-		targetContext.BuildTags = strings.FieldsFunc(tags, func(r rune) bool { return r == ',' || r == ' ' })
+	configureTarget(sdk, options)
+	workspace := rest[0] == "kgobind" && slices.Contains(rest, "-workspace")
+	overlay := goFlag(options, "-overlay")
+	if workspace || overlay != "" {
+		if root == "" || workspace && root != cwd {
+			return fmt.Errorf("workspace analysis requires the go.mod directory")
+		}
+		base, err := os.MkdirTemp("", "kgo-editor-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(base)
+		if workspace {
+			if overlay != "" {
+				return fmt.Errorf("duplicate source overlays")
+			}
+			if err = readEdits(root, base); err != nil {
+				return err
+			}
+		} else {
+			if goFlag(nil, "-overlay") != "" {
+				return fmt.Errorf("pass -overlay on the command line rather than GOFLAGS")
+			}
+			if err = readOverlay(root, cwd, base, overlay); err != nil {
+				return err
+			}
+			rest = append(append([]string{rest[0]}, withoutFlag(options, "overlay")...), rest[1+len(options):]...)
+			options = buildOptions(rest)
+		}
+		if err = prepareOverlay(base); err != nil {
+			return err
+		}
 	}
 	modules, err := catalog(sdk, root, modFile, work, false, goFlag(options, "-mod"))
 	if err != nil {
@@ -103,23 +132,59 @@ func launch(args []string) error {
 	if err != nil {
 		return err
 	}
-	tests := rest[0] == "test" || rest[0] == "vet" || rest[0] == "list"
+	tests := rest[0] == "test" || rest[0] == "vet" || rest[0] == "list" || rest[0] == "kgobind" && slices.Contains(rest, "-test")
 	plan, err := modules.plan(targets, tests)
+	plan.Inputs = sourceFiles
 	if err != nil {
 		return err
 	}
 	if rest[0] == "kgobind" {
-		if len(rest) != 1 && !(len(rest) == 2 && rest[1] == "-model") {
-			return fmt.Errorf("usage: go kgobind [-model]")
+		for i := 1; i < len(rest); i++ {
+			flag := rest[i]
+			if flag == "-tags" && i+1 < len(rest) {
+				i++
+				continue
+			}
+			if flag != "-test" && flag != "-workspace" && flag != "-model" && !strings.HasPrefix(flag, "-tags=") {
+				return fmt.Errorf("usage: go kgobind [-model | -workspace] [-test] [-tags=tags]")
+			}
+		}
+		if workspace && slices.Contains(rest, "-model") {
+			return fmt.Errorf("choose either -workspace or -model")
+		}
+		base, err := os.MkdirTemp("", "kgo-inputs-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(base)
+		if workspace {
+			// Keep editor candidates and failures out of the normal build cache.
+			cache := os.Getenv("KGO_CACHE")
+			if cache == "" {
+				cache, err = os.UserCacheDir()
+				if err != nil {
+					return err
+				}
+			}
+			if err = os.Setenv("KGO_CACHE", filepath.Join(cache, "kgo-editor")); err != nil {
+				return err
+			}
+			if err = modules.mount(&plan, base); err != nil {
+				return err
+			}
 		}
 		activePlan = &plan
+		defer func() { activePlan = nil; activeJob = nil }()
+		if workspace {
+			return workspaceInputs(root, base, plan)
+		}
 		for i, m := range plan.Modules {
 			if m.Root == root {
 				activeJob = &plan.Modules[i]
 				break
 			}
 		}
-		return printKotlinBindings(len(rest) == 2)
+		return printKotlinBindings(slices.Contains(rest, "-model"))
 	}
 	if len(plan.Modules) == 0 {
 		return raw()
@@ -215,15 +280,17 @@ func consumesArgument(a string) bool {
 	return false
 }
 
-func withoutModfile(args []string) []string {
+func withoutModfile(args []string) []string { return withoutFlag(args, "modfile") }
+
+func withoutFlag(args []string, key string) []string {
 	var out []string
 	for i := 0; i < len(args); i++ {
 		opt := strings.TrimPrefix(args[i], "-")
-		if opt == "modfile" || opt == "-modfile" {
+		if opt == key || opt == "-"+key {
 			i++
 			continue
 		}
-		if strings.HasPrefix(opt, "modfile=") || strings.HasPrefix(opt, "-modfile=") {
+		if strings.HasPrefix(opt, key+"=") || strings.HasPrefix(opt, "-"+key+"=") {
 			continue
 		}
 		out = append(out, args[i])

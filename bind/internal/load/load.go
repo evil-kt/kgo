@@ -2,7 +2,9 @@
 package load
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 
 	"golang.org/x/tools/go/packages"
@@ -27,6 +29,26 @@ func Packages(dir string, env []string, patterns ...string) ([]*packages.Package
 // package whose API differs per tag is bound for that tag set (P-128).
 func PackagesTags(dir string, env []string, tags string, patterns ...string) ([]*packages.Package, error) {
 	cfg := &packages.Config{Mode: Mode, Dir: dir, Env: env}
+	// go list uses the overlay for package selection. The type checker must
+	// also parse those bytes, rather than reopening the on-disk declarations.
+	if overlay := os.Getenv("KGO_BIND_OVERLAY"); overlay != "" {
+		var view struct{ Replace map[string]string }
+		raw, err := os.ReadFile(overlay)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(raw, &view); err != nil {
+			return nil, err
+		}
+		cfg.Overlay = map[string][]byte{}
+		for name, source := range view.Replace {
+			text, err := os.ReadFile(source)
+			if err != nil {
+				return nil, err
+			}
+			cfg.Overlay[name] = text
+		}
+	}
 	if tags != "" {
 		cfg.BuildFlags = []string{"-tags=" + tags}
 	}

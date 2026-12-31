@@ -297,16 +297,27 @@ func printKotlinBindings(modelOnly bool) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(models)
 	}
+	snapshot, err := bindingHeaders(units)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(snapshot)
+}
+
+func bindingHeaders(units []*kotlinUnit) (map[string]string, error) {
 	snapshot := map[string]string{"GoStruct.kt": goStructMarker}
 	for i, u := range units {
 		data, e := kotlinStubs(u)
 		if e != nil {
-			return e
+			return nil, e
 		}
 		snapshot[fmt.Sprintf("GoDecls%d.kt", i)] = string(data)
+		for _, header := range u.headers {
+			snapshot[fmt.Sprintf("dependencies/%d/%s", i, header.name)] = string(header.data)
+		}
 	}
 	if err := renderBindings(units, snapshot); err != nil {
-		return err
+		return nil, err
 	}
-	return json.NewEncoder(os.Stdout).Encode(snapshot)
+	return snapshot, nil
 }

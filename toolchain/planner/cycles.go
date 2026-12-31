@@ -22,10 +22,11 @@ import (
 )
 
 type mixFile struct {
-	name   string
-	fromKT bool
-	tree   *ast.File
-	deps   []string
+	name      string
+	fromKT    bool
+	tree      *ast.File
+	deps      []string
+	immutable map[string]bool
 }
 type mixPlan struct {
 	fset               *token.FileSet
@@ -58,7 +59,7 @@ func (m *mixPlan) read(u *kotlinUnit, p string, kt bool) error {
 			bindGenerated(m.fset, tree)
 		}
 	} else {
-		tree, err = parser.ParseFile(m.fset, p, nil, parser.ParseComments)
+		tree, err = parseGo(m.fset, p, parser.ParseComments)
 	}
 	if err != nil {
 		return err
@@ -75,6 +76,14 @@ func (m *mixPlan) read(u *kotlinUnit, p string, kt bool) error {
 		f.deps = append(f.deps, path)
 	}
 	if kt {
+		if data, err := os.ReadFile(p + ".vals"); err == nil {
+			f.immutable = map[string]bool{}
+			for _, name := range strings.Fields(string(data)) {
+				f.immutable[name] = true
+			}
+		} else if !os.IsNotExist(err) {
+			return err
+		}
 		test, err := testUnit(p)
 		if err != nil {
 			return err
@@ -143,6 +152,20 @@ func (m *mixPlan) components(units []*kotlinUnit) [][]*kotlinUnit {
 	return result
 }
 
+// An implementation and its facades may be in different authorized
+// module roots. Bind every injection to its own longest matching root.
+func (m *mixPlan) owner(path string) (string, string) {
+	root, module := m.root, m.module
+	if activePlan != nil {
+		for _, job := range activePlan.Modules {
+			if dest := job.target(); within(dest, path) && (!within(root, path) || len(dest) > len(root)) {
+				root, module = dest, job.Path
+			}
+		}
+	}
+	return root, module
+}
+
 func (m *mixPlan) putTree(path string, t *ast.File) error { return m.emit(path, t, "") }
 func (m *mixPlan) emit(path string, t *ast.File, original string) error {
 	if _, used := m.overlay[path]; used {
@@ -165,22 +188,23 @@ func (m *mixPlan) emit(path string, t *ast.File, original string) error {
 	if err := os.WriteFile(backing, body, 0600); err != nil {
 		return err
 	}
-	rel, err := filepath.Rel(m.root, path)
+	root, module := m.owner(path)
+	rel, err := filepath.Rel(root, path)
 	if err != nil {
 		return err
 	}
 	unit := protocol.Injection{Path: rel, Payload: filepath.Base(backing), SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
-	if m.root != request.Root {
+	if root != request.Root {
 		if !slices.Contains(request.Features, protocol.FeatureModules) {
 			return fmt.Errorf("multiple modules need a MixGo host supporting %s", protocol.FeatureModules)
 		}
 		if !slices.Contains(result.Requires, protocol.FeatureModules) {
 			result.Requires = append(result.Requires, protocol.FeatureModules)
 		}
-		unit.Module = m.module
+		unit.Module = module
 	}
 	if original != "" {
-		unit.Replaces, err = filepath.Rel(m.root, original)
+		unit.Replaces, err = filepath.Rel(root, original)
 		if err != nil {
 			return err
 		}
@@ -255,6 +279,17 @@ func planMixedPackages(root, module, temp string, units []*kotlinUnit) error {
 		for _, u := range group {
 			for _, f := range u.files {
 				if !f.fromKT {
+					if sourcePath(f.name) != f.name {
+						for _, imp := range f.deps {
+							if imp == "C" {
+								return fmt.Errorf("cgo source overlays require a native build: %s", f.name)
+							}
+						}
+						out := filepath.Join(u.dir, "zz_kgo_overlay_"+strings.TrimSuffix(filepath.Base(f.name), ".go")+".bir")
+						if e := m.emit(out, f.tree, f.name); e != nil {
+							return e
+						}
+					}
 					continue
 				}
 				if err := rewriteEdges(m.fset, u, f, map[string]*kotlinUnit{u.path: u}, false); err != nil {
@@ -287,12 +322,20 @@ func planMixedPackages(root, module, temp string, units []*kotlinUnit) error {
 
 func (m *mixPlan) collapse(group []*kotlinUnit, members map[string]*kotlinUnit, paths []string) error {
 	id := fmt.Sprintf("kgoscc%x", sha256.Sum256([]byte(strings.Join(paths, "\x00"))))[:19]
+	root, module := m.owner(group[0].dir)
 	rel := "internal/" + id
-	dir := filepath.Join(m.root, filepath.FromSlash(rel))
+	for _, u := range group[1:] {
+		// Go prohibits importing another module's internal directory.
+		if other, _ := m.owner(u.dir); other != root {
+			rel = id
+			break
+		}
+	}
+	dir := filepath.Join(root, filepath.FromSlash(rel))
 	if _, e := os.Stat(dir); !os.IsNotExist(e) {
 		return fmt.Errorf("generated package conflicts with existing %s", dir)
 	}
-	impl := m.module + "/" + rel
+	impl := module + "/" + rel
 
 	if os.Getenv("KGO_TRACE") == "1" {
 		fmt.Fprintf(os.Stderr, "kotlin: SCC %v -> %s\n", paths, impl)
@@ -319,6 +362,10 @@ func (m *mixPlan) collapse(group []*kotlinUnit, members map[string]*kotlinUnit, 
 			if !f.fromKT {
 				for _, cg := range f.tree.Comments {
 					for _, c := range cg.List {
+						// Build constraints were already evaluated for this exact target.
+						if strings.HasPrefix(c.Text, "//go:build ") || strings.HasPrefix(c.Text, "//go:build\t") {
+							continue
+						}
 						if strings.HasPrefix(c.Text, "//go:") {
 							return fmt.Errorf("%s: Go directives in relocated code are unsupported", f.name)
 						}
@@ -337,18 +384,23 @@ func (m *mixPlan) collapse(group []*kotlinUnit, members map[string]*kotlinUnit, 
 			if err := rewriteEdges(m.fset, u, f, members, true); err != nil {
 				return err
 			}
-			facade, err := forwarders(u, f.tree, reverse, impl, members)
+			facade, err := forwarders(u, f.tree, reverse, impl, members, f.immutable)
 			if err != nil {
 				return fmt.Errorf("%s: %w", f.name, err)
 			}
+			// A replacement must be owned by the same module as its original.
+			// Suppress a relocated Go file with its local forwarding unit.
+			if facade == nil && original != "" {
+				facade = facadeFile(u.name, "_", impl, f.tree.Package)
+			}
 			if facade != nil {
-				if e := m.putTree(filepath.Join(u.dir, fmt.Sprintf("zz_kgo_api_%03d.bir", j)), facade); e != nil {
+				if e := m.emit(filepath.Join(u.dir, fmt.Sprintf("zz_kgo_api_%03d.bir", j)), facade, original); e != nil {
 					return e
 				}
 				facadeCount++
 			}
 			f.tree.Name.Name = id
-			if e := m.emit(filepath.Join(dir, fmt.Sprintf("unit%03d_part%03d.bir", i, j)), f.tree, original); e != nil {
+			if e := m.emit(filepath.Join(dir, fmt.Sprintf("unit%03d_part%03d.bir", i, j)), f.tree, ""); e != nil {
 				return e
 			}
 		}
@@ -405,6 +457,7 @@ func renameGlobals(u *kotlinUnit, t *ast.File, embedded map[*ast.Ident]string) m
 // For a single package this also removes synthetic self references to Go stubs.
 func rewriteEdges(fs *token.FileSet, u *kotlinUnit, f *mixFile, members map[string]*kotlinUnit, merge bool) error {
 	aliases := map[string]*kotlinUnit{}
+	dot := map[string]string{}
 	t := f.tree
 	for _, imp := range append([]*ast.ImportSpec(nil), t.Imports...) {
 		p, _ := strconv.Unquote(imp.Path.Value)
@@ -418,9 +471,18 @@ func rewriteEdges(fs *token.FileSet, u *kotlinUnit, f *mixFile, members map[stri
 			explicit = alias
 		}
 		if alias == "." {
-			return fmt.Errorf("%s: intra-component dot imports are unsupported", f.name)
-		}
-		if alias != "_" {
+			// Go's parser binds local variables but leaves imported identifiers
+			// unresolved. Only the exported members of this component are ours.
+			for name, renamed := range v.symbols {
+				if !token.IsExported(name) {
+					continue
+				}
+				if dot[name] != "" || u.symbols[name] != "" {
+					return fmt.Errorf("%s: ambiguous dot import %s from %s", f.name, name, p)
+				}
+				dot[name] = renamed
+			}
+		} else if alias != "_" {
 			aliases[alias] = v
 			if f.fromKT && explicit == "" {
 				aliases[filepath.Base(p)] = v
@@ -428,6 +490,13 @@ func rewriteEdges(fs *token.FileSet, u *kotlinUnit, f *mixFile, members map[stri
 		}
 		if !astutil.DeleteNamedImport(fs, t, explicit, p) {
 			return fmt.Errorf("cannot remove internal import %s from %s", p, f.name)
+		}
+	}
+	if len(dot) > 0 {
+		for _, id := range t.Unresolved {
+			if name := dot[id.Name]; id.Obj == nil && name != "" {
+				id.Name = name
+			}
 		}
 	}
 	if len(aliases) == 0 {
@@ -477,7 +546,7 @@ func addFacadeImport(t *ast.File, alias, path string) {
 	t.Imports = append(t.Imports, imp)
 	t.Decls = append(t.Decls, &ast.GenDecl{TokPos: p, Tok: token.IMPORT, Specs: []ast.Spec{imp}})
 }
-func forwarders(u *kotlinUnit, t *ast.File, reverse map[string]string, impl string, members map[string]*kotlinUnit) (*ast.File, error) {
+func forwarders(u *kotlinUnit, t *ast.File, reverse map[string]string, impl string, members map[string]*kotlinUnit, immutable map[string]bool) (*ast.File, error) {
 	p := t.Package
 	all := map[string]bool{}
 	for _, v := range members {
@@ -584,14 +653,14 @@ func forwarders(u *kotlinUnit, t *ast.File, reverse map[string]string, impl stri
 						if n == "" {
 							continue
 						}
-						if d.Tok == token.VAR {
+						if d.Tok == token.VAR && !immutable[n] {
 							if token.IsExported(n) {
 								return nil, fmt.Errorf("shared mutable variable %s needs an accessor", n)
 							}
 							continue
 						}
 						spec := &ast.ValueSpec{Names: []*ast.Ident{id(n)}, Values: []ast.Expr{ref(nm.Name)}}
-						ds = append(ds, &ast.GenDecl{Tok: token.CONST, TokPos: p, Specs: []ast.Spec{spec}})
+						ds = append(ds, &ast.GenDecl{Tok: d.Tok, TokPos: p, Specs: []ast.Spec{spec}})
 					}
 				}
 			}

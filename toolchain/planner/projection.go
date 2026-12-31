@@ -105,7 +105,17 @@ func completeGoPackage(root, path string) bool {
 		}
 		for _, file := range entries {
 			if ktSource(file) && !strings.HasSuffix(file.Name(), "_test.kt") {
-				return false
+				src := filepath.Join(p.Dir, file.Name())
+				if sourcePath(src) == "" {
+					continue
+				}
+				data, err := sourceBytes(src)
+				if err != nil {
+					return false
+				}
+				if ok, e := matchKotlin(targetContext, src, data); e != nil || ok {
+					return false
+				}
 			}
 		}
 	}
@@ -121,6 +131,9 @@ func binderEnvironment() ([]string, error) {
 	c := targetContext
 	sdk := c.GOROOT
 	flags := []string{projectionMode()}
+	if goOverlay != "" {
+		flags = append(flags, "-overlay="+goOverlay)
+	}
 	if activePlan != nil && activePlan.ModFile != "" {
 		flags = append(flags, "-modfile="+activePlan.ModFile)
 	}
@@ -139,6 +152,7 @@ func binderEnvironment() ([]string, error) {
 		opts = append(opts, s)
 	}
 	env := append(os.Environ(), "GOTOOLCHAIN=local", "GOFLAGS="+strings.Join(opts, " "),
+		"KGO_BIND_OVERLAY="+goOverlay,
 		"GOROOT="+sdk, "PATH="+filepath.Join(sdk, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"GOOS="+c.GOOS, "GOARCH="+c.GOARCH, "CGO_ENABLED="+map[bool]string{true: "1", false: "0"}[c.CgoEnabled],
 		"MIXGO_AMIGOS=", "MIXGO_PROVIDERS=", "GO_AST_PROVIDERS=")
@@ -192,7 +206,7 @@ func modelKey(tool, root string, paths []string, env []string) ([32]byte, error)
 		fmt.Fprintf(h, "%q %q %s\n", stableSource(p.Dir), p.ImportPath, info)
 		for _, files := range [][]string{p.GoFiles, p.CgoFiles, p.HFiles} {
 			for _, file := range files {
-				sum, e := fileHash(absoluteFrom(p.Dir, file))
+				sum, e := fileHash(sourcePath(absoluteFrom(p.Dir, file)))
 				if e != nil {
 					return none, e
 				}
@@ -288,10 +302,10 @@ func goModels(root string, paths []string) (map[string][]byte, error) {
 func renderBindings(units []*kotlinUnit, snapshot map[string]string) error {
 	var anyModel bool
 	for _, u := range units {
-		anyModel = anyModel || len(u.model) > 0
+		anyModel = anyModel || len(u.model) > 0 || len(u.headers) > 0
 		if !anyModel {
 			for _, src := range u.kt {
-				data, err := os.ReadFile(src)
+				data, err := sourceBytes(src)
 				if err != nil {
 					return err
 				}
@@ -312,7 +326,20 @@ func renderBindings(units []*kotlinUnit, snapshot map[string]string) error {
 	defer os.RemoveAll(dir)
 	var imports, sources []string
 	for i, u := range units {
-		sources = append(sources, u.kt...)
+		for _, path := range u.kt {
+			sources = append(sources, sourcePath(path))
+		}
+		for _, api := range u.headers {
+			sub := filepath.Join(dir, "dependency", fmt.Sprint(i))
+			if err := os.MkdirAll(sub, 0700); err != nil {
+				return err
+			}
+			path := filepath.Join(sub, api.name)
+			if err := os.WriteFile(path, api.data, 0600); err != nil {
+				return err
+			}
+			sources = append(sources, path)
+		}
 		if len(u.model) == 0 {
 			continue
 		}

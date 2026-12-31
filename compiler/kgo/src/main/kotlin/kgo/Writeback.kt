@@ -34,6 +34,7 @@ fun lowerGoAssignments(
     markerFile: Path,
     report: (gokotlin.frontend.Diagnostic) -> Unit,
 ): Boolean {
+    if (!checkGoTypeSets(fe, report)) return false
     linkInheritedCalls(fe.irModule)
     val files=fe.irModule.files
     val marker=files.first{it.fileEntry.name==markerFile.toString()}.declarations.filterIsInstance<IrClass>().single{it.name.asString()=="GoStruct"}
@@ -50,7 +51,7 @@ fun lowerGoAssignments(
                 val stub=GoStub.of(c)
                 if (stub!=null && stub.recv=="value" && stub.shape.isNotEmpty()) {
                     nativeValues[c]=stub
-                    if (stub.shape=="struct") for (p in c.declarations.filterIsInstance<IrProperty>()) {
+                    if (stub.shape=="struct" || stub.shape=="record") for (p in c.declarations.filterIsInstance<IrProperty>()) {
                         val read=p.getter ?: continue
                         val write=p.setter ?: continue
                         if (GoStub.of(p)!=null) bindings[p]=Binding(read,write,true)
@@ -130,7 +131,7 @@ fun lowerGoAssignments(
                     val cls=fn.parent as? IrClass ?: return
                     val native=nativeValues[cls] ?: return
                     val method=GoStub.ofFunction(fn)?.recv
-                    val write=method=="pointer" || method=="address" ||
+                    val write=method=="pointer" || method=="address" || method=="borrow" ||
                         (native.shape=="array" && fn.name.asString()=="set" && fn.isOperator)
                     if (!write) return
                     val receiver=x.arguments.firstOrNull() ?: return

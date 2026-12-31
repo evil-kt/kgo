@@ -47,7 +47,7 @@ python3 -B compiler/kcore/build.py --kcore "$KCORE" --engine 2.5.0 --worker
 python3 -B compiler/kcore/build.py --kcore "$KCORE" --engine 2.4.21 --worker
 ```
 
-在示例 `compiler/kcore/fixtures/container` 目录运行 `"$KGO_HOME/kgo" -C . kgobind > kgobind.json`。同目录的 `kcore.go.json` 可以这样写。
+在 `compiler/kcore/fixtures/container` 的 go.mod 旁创建 `kcore.go.json`。
 
 ```json
 {
@@ -56,11 +56,28 @@ python3 -B compiler/kcore/build.py --kcore "$KCORE" --engine 2.4.21 --worker
   "target": "kgo",
   "engine": "kgo",
   "sources": ["Main.kt"],
-  "bindings": ["kgobind.json"],
+  "buildTags": [],
   "foreignSources": ["greeting/greeting.go"]
 }
 ```
 
-在 IDE 的环境中设置 `KGO_HOME` 为本仓库绝对路径，`KGO_JAVA_HOME` 为 JDK 25，可用 `KGO_USE_ENGINE` 选择已构建的引擎。使用 kCore 插件的 **Analyze kCore Module**，选择对应清单。修改 Go API 后重新生成 `kgobind.json`。
+在 IDE 的环境中设置 `KGO_HOME` 为本仓库绝对路径，`KGO_JAVA_HOME` 为 JDK 25，可用 `KGO_USE_ENGINE` 选择已构建的引擎。使用 kCore 插件的 **Analyze kCore Module**，选择对应清单。分析进程调用配套的 `kgo kgobind -workspace`，通过标准输入提交已登记的 Kotlin 和 Go 文档。
+该命令按当前目标选择模块源文件，准备 Go 投影与 Kotlin 依赖声明，单独缓存编辑器分析。
+`engine: kgo` 不再读取手工保存的 `kgobind.json`。普通 `kgobind` 与 `kgobind -model` 仍可用于检查投影。
+`sources`、`foreignSources` 用于 IDE 跟踪打开的文件，实际参与 K2 的源码由模块计划确定。
+`tests` 可以显式选择测试输入，`buildTags` 是 Go 标签数组。直接调用进程内 `KgoPlatform` 的宿主仍负责提供准备好的输入。
 
 [GoProjections](src/main/kotlin/kgo/kcore/GoProjections.kt) 通过 `GoName` 识别目标包和声明，通过生成头文件的 `go-source` 注释定位源码。`parse`、`parseOrThrow` 与 `parseResult` 指向同一个 `Parse`，各自保留调用方式。Go 的行号、字节列转换为 Kotlin 使用的 UTF-16 半开区间。只读取清单中明确列出的外部文件。宿主也可以通过 `KgoPlatform(goSources = map)` 提供内存内容，键为 Go 绑定中出现的路径，值为逻辑文件及文本。
+
+### 在 IntelliJ IDEA 中验证未保存的文档
+
+在 macOS 上先按上文构建 kgo 工作进程。设置 `IDEA` 为 IntelliJ IDEA 的 `Contents` 目录，`KGO_JAVA_HOME` 为 JDK 25。进入 kCore 后使用 JDK 21 构建插件。
+
+```sh
+export KGO_HOME="$PWD"
+cd "$KCORE"
+./gradlew -PideaHome="$IDEA" :ide:intellij:buildPlugin :ide:intellij:probeJar
+KCORE_SMOKE_KGO=1 python3 -B ide/intellij/smoke.py "$IDEA" idea
+```
+
+测试在隔离的 IDE 实例中同时修改 Go 参数和 Kotlin 实参，不保存文档。它会核对推断类型、Go 声明来源和磁盘内容，并再次编辑 Go 文件，验证旧诊断和改名预览随即失效。详情见 kCore 下的 `ide/intellij/build/smoke-idea.log`。

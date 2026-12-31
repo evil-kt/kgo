@@ -55,6 +55,8 @@ object TypeMapper {
         "kotlin.go.GoInt32" to "int32",
         "kotlin.go.GoUInt32" to "uint32",
         "kotlin.go.GoUintptr" to "uintptr",
+        "kotlin.go.GoComplex64" to "complex64",
+        "kotlin.go.GoComplex128" to "complex128",
         "kotlin.Double" to "float64",
         "kotlin.Float" to "float32",
         "kotlin.Char" to "rune",
@@ -603,6 +605,23 @@ object TypeMapper {
         val c = goClass(type) ?: return null
         val stub = GoStub.of(c) ?: return null
         if (stub.shape == "anonymous") return GoInterfaceTypes.literal(c, stub.methodCount)
+        if (stub.shape == "record") {
+            val fields = (type as IrSimpleType).arguments.mapIndexed { i, arg ->
+                val field = typeArgument((arg as? IrTypeProjection)?.type ?: return null) ?: return null
+                val tag = stub.params.getOrNull(i)?.takeIf { it.isNotEmpty() }?.let {
+                    String(java.util.Base64.getDecoder().decode(it), Charsets.UTF_8)
+                }
+                gokotlin.goast.Field(stub.typeParams.getOrNull(i) ?: return null, field, tag)
+            }
+            return GoType.Struct(fields)
+        }
+        if (stub.shape == "results") {
+            val fields = (type as IrSimpleType).arguments.mapIndexed { i, arg ->
+                val field = typeArgument((arg as? IrTypeProjection)?.type ?: return null) ?: return null
+                gokotlin.goast.Field("V${i+1}", field)
+            }
+            return GoType.Pointer(GoType.Struct(fields))
+        }
         val qualifier = goQualifier.get() ?: return null
         // P-26 (Q159): a class argument is the struct where the Go type uses the parameter only as `*T` (`atomic.Pointer[Config]`), the pointer where it uses it bare; a mixed use has no form
         val targs = if (c.typeParameters.isEmpty()) emptyList() else (type as IrSimpleType).arguments.mapIndexed { i, a -> goTypeArgument((a as? IrTypeProjection)?.type ?: return null, stub.typeParams.getOrNull(i).orEmpty()) ?: return null }

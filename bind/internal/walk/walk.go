@@ -215,7 +215,14 @@ func (w *walker) typeParams(l *types.TypeParamList) []model.TypeParam {
 	var out []model.TypeParam
 	for i := 0; l != nil && i < l.Len(); i++ {
 		tp := l.At(i)
-		out = append(out, model.TypeParam{Name: tp.Obj().Name(), Constraint: w.ref(tp.Constraint())})
+		param := model.TypeParam{Name: tp.Obj().Name(), Constraint: w.ref(tp.Constraint())}
+		if w.graph != nil {
+			param.Terms = w.constraintTerms(tp.Constraint())
+			if bound, ok := tp.Constraint().Underlying().(*types.Interface); ok && param.Terms == nil {
+				param.ComparableOnly = bound.NumMethods() == 0 && bound.IsComparable()
+			}
+		}
+		out = append(out, param)
 	}
 	return out
 }
@@ -317,7 +324,10 @@ func (w *walker) ref(t types.Type) model.TypeRef {
 		}
 		return ref
 	case *types.Struct:
-		return model.TypeRef{Kind: "struct", Fields: w.fields(t)}
+		fields := w.fields(t)
+		// The layout of an anonymous type includes unexported fields.
+		// Preserve the distinction from a genuinely empty struct.
+		return model.TypeRef{Kind: "struct", Fields: fields, Sealed: w.graph != nil && len(fields) != t.NumFields()}
 	case *types.TypeParam:
 		return model.TypeRef{Kind: "typeparam", Name: t.Obj().Name()}
 	}

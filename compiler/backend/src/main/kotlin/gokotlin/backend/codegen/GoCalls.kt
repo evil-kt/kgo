@@ -86,7 +86,6 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
         val stub = GoStub.ofFunction(callee) ?: run { host.unsupported(c, "call of ${callee.name}: a declaration of a Go binding without its @GoName"); return null }
         // P-316: the `iterator()` of a defined Go map / slice type is no Go value, only a `for` loop walks it
         if (stub.recv == "range") { host.unsupported(c, "iterator() of the Go type ${(callee.parent as? IrClass)?.let { GoStub.of(it)?.name } ?: callee.parent}: only a `for` loop walks it (`for ((k, v) in x)` for a map, `for (e in x)` for a slice)"); return null }
-        val targs = goTypeArguments(c, callee, stub) ?: return null
         val property = callee.correspondingPropertySymbol?.owner
         if (property != null) {
             if (property.setter === callee) { host.unsupported(c, "assignment to the Go ${describe(callee, stub)} used as a value"); return null }
@@ -98,6 +97,15 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
         if (stub.recv == "address") return Unary("&", receiver ?: return null, p)
         if (stub.recv == "pointed") return Star(receiver ?: return null, p)
         if (stub.recv == "copy") return rtCall("Ptr", Star(receiver ?: return null, p), pos = p)
+        val goCall = nativeInvocation(c, callee, stub, receiver) ?: return null
+        return results(c, callee, stub, goCall, raw)
+    }
+
+    // Calls, destructuring and error checks must use identical type arguments,
+    // promoted receivers and argument conversions.
+    private fun nativeInvocation(c: IrCall, callee: IrSimpleFunction, stub: GoStub, receiver: GoExpr?): Call? {
+        val targs = goTypeArguments(c, callee, stub) ?: return null
+        val p = host.pos(c)
         val fn: GoExpr = when {
             stub.recv == "call" -> receiver ?: return null
             receiver != null -> Selector(promoted(if (stub.recv == "value") unboxed(receiver) else receiver, stub, p), stub.name, p)
@@ -105,8 +113,7 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
         }
         if (mixedUse(c, callee, stub)) return null
         val args = arguments(c, callee, stub) ?: return null
-        val goCall = Call(fn, nativeArguments(stub,args.args,p), ellipsis = args.ellipsis, targs = targs, pos = p)
-        return results(c, callee, stub, goCall, raw)
+        return Call(fn, nativeArguments(stub,args.args,p), ellipsis = args.ellipsis, targs = targs, pos = p)
     }
 
     /**
@@ -119,14 +126,8 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
     fun errorSite(c: IrCall): ErrorSite? {
         val callee = c.symbol.owner
         val stub = GoStub.ofFunction(callee) ?: run { host.unsupported(c, "call of ${callee.name}: a declaration of a Go binding without its @GoName"); return null }
-        val targs = goTypeArguments(c, callee, stub) ?: return null
-        val p = host.pos(c)
         val receiver = receiver(c, callee) ?: if (callee.dispatchReceiverParameter != null) return null else null
-        val fn: GoExpr = if (receiver != null) Selector(if (stub.recv == "value") unboxed(receiver) else receiver, stub.name, p)
-            else Selector(Ident(host.importPkg(stub.pkg, stub.pkgName.ifEmpty { null }), p), stub.name, p)
-        if (mixedUse(c, callee, stub)) return null
-        val args = arguments(c, callee, stub) ?: return null
-        val goCall = Call(fn, nativeArguments(stub,args.args,p), ellipsis = args.ellipsis, targs = targs, pos = p)
+        val goCall = nativeInvocation(c, callee, stub, receiver) ?: return null
         // P-341: `n, err := rt.EOFLater(r.Read(buf))`, so the check sees the error that the throwing form throws; [ErrorSite.plain] is the call alone where both results are dropped
         return ErrorSite(eofLater(goCall, callee, stub), stub.results, { v -> convertResult(v, stub.returns.firstOrNull().orEmpty(), c.type, c, stub) }, goCall)
     }
@@ -314,18 +315,11 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
     fun multiValue(c: IrCall): MultiValue? {
         val callee = c.symbol.owner
         val stub = GoStub.ofFunction(callee) ?: return null
-        if (callee.correspondingPropertySymbol != null || isGeneric(callee) || stub.asResult || stub.results !in 2..3) return null
+        if (callee.correspondingPropertySymbol != null || stub.asResult || stub.results !in 2..3) return null
         if (stub.recv == "copy" || stub.returns.any { it.isNotEmpty() }) return null
-        val p = host.pos(c)
-        val receiver = receiver(c, callee)
-        if (callee.dispatchReceiverParameter != null && receiver == null) return null
-        val fn: GoExpr = when {
-            stub.recv == "call" -> receiver ?: return null
-            receiver != null -> Selector(promoted(receiver, stub, p), stub.name, p)
-            else -> Selector(Ident(host.importPkg(stub.pkg, stub.pkgName.ifEmpty { null }), p), stub.name, p)
-        }
-        val args = arguments(c, callee, stub) ?: return null
-        return MultiValue(Call(fn, args.args, ellipsis = args.ellipsis, pos = p), stub.results, stub.error, stub.nonNull, goSymbol(callee, stub))
+        val receiver = receiver(c, callee) ?: if (callee.dispatchReceiverParameter != null) return null else null
+        val call = nativeInvocation(c, callee, stub, receiver) ?: return null
+        return MultiValue(call, stub.results, stub.error, stub.nonNull, goSymbol(callee, stub))
     }
 
     /**
@@ -506,8 +500,19 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
     /** The Go arguments of [c]: the conversions of the stub applied, a vararg as a Go variadic. */
     // Go's interface{} must see the physical []T, even if Kotlin code
     // temporarily held that same value as an Any or a covariant List.
-    private fun nativeArg(a: IrExpression, type: IrType): GoExpr? {
+    private fun nativeArg(a: IrExpression, type: IrType, stub: GoStub): GoExpr? {
         if (TypeMapper.isAny(type)) {
+            // A Go type switch on any must see the original callback ABI.
+            // K2 can keep the alias annotation on the local declaration only.
+            val declared = (a as? IrGetValue)?.symbol?.owner?.type
+            for (source in listOfNotNull(a.type, declared)) {
+                val annotation = source.annotations.firstOrNull {
+                    it.type.classFqName?.asString() == "gokotlin.GoName"
+                } ?: continue
+                val conversion = GoStub.argument(annotation, "callback") as? String ?: continue
+                if (conversion.startsWith("fn:"))
+                    return funcWrapper(host.expr(a) ?: return null, conversion, source, a, stub)
+            }
             if (TypeMapper.isGoSlice(a.type) && !TypeMapper.isProjectedGoSlice(a.type) && !a.type.isMarkedNullable())
                 return host.expr(a)
             if (TypeMapper.isAny(a.type) || TypeMapper.isGoSlice(a.type) || TypeMapper.isObjectList(a.type) ||
@@ -544,7 +549,7 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
                 goMade(a, token, type)?.let { args += it() ?: return null; continue }
                 val direct = directLambda(a, token)
                 if (direct != null) { args += goLambda(direct, token) ?: return null; continue }
-                args += aliasConverted(convertArgument(nativeArg(a, type) ?: return null, token, c, stub, type) ?: return null, a, type, token, c)
+                args += aliasConverted(convertArgument(nativeArg(a, type, stub) ?: return null, token, c, stub, type) ?: return null, a, type, token, c)
                 continue
             }
             if (a == null) continue // no element: an empty Go variadic
@@ -578,7 +583,7 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
                     goMade(e, token, elem)?.let { args += it() ?: return null; continue }
                     val direct = directLambda(e, token)
                     if (direct != null) { args += goLambda(direct, token) ?: return null; continue }
-                    args += convertArgument(nativeArg(e, elem) ?: return null, token, c, stub, elem) ?: return null
+                    args += convertArgument(nativeArg(e, elem, stub) ?: return null, token, c, stub, elem) ?: return null
                 }
             }
         }
@@ -1175,7 +1180,8 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
         val callee = c.symbol.owner
         val elts = names.indices.map { i ->
             val value = convertResult(nonNull(Ident(names[i], p), i, callee, stub, p), stub.returns.getOrNull(i).orEmpty(), parts[i], c, stub) ?: return null
-            gokotlin.goast.KeyValue(Ident(fields[i], p), orEmpty(value, parts[i], p), p)
+            val field = if (stub.results > 3) "V${i+1}" else fields[i]
+            gokotlin.goast.KeyValue(Ident(field, p), orEmpty(value, parts[i], p), p)
         }
         val value = Unary("&", CompositeLit(tuple.elem, elts, p), p)
         body += gokotlin.goast.Return(listOf(if (stub.asResult) rtCall("ResultSuccess", value, pos = p) else value), p)
@@ -1240,6 +1246,7 @@ class GoCalls(private val host: ClassHost, private val structural: (IrExpression
         val conv = stub.returns
         // P-160: a tuple with a value that the stub declares non-null is built value by value too, so that each one is checked; P-346: so is one with a slice or map
         // value of a non-null type, made non-nil ([orEmpty])
+        if (n > 3) return convertedTuple(c, stub, goCall)
         if (n >= 2 && (conv.any { it.isNotEmpty() } || stub.nonNull.isNotEmpty() || tupleParts(c, stub)?.any { GoNilReads.nilShaped(it) || scalarCheck(it) != null } == true)) {
             return convertedTuple(c, stub, goCall)
         }

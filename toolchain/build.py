@@ -17,12 +17,12 @@ FRONT = BUILD / "frontend"
 KOTLIN = ("2.5.0", "2.4.21")
 
 
-def build_amigo(sdk):
+def build_amigo(sdk, frontend=FRONT):
     """Build once on a host SDK, independently of the target SDKs."""
     env = dict(os.environ, CGO_ENABLED="0", GOWORK="off", GOFLAGS="", GOTOOLCHAIN="local")
     for key in ("GOROOT", "GOOS", "GOARCH", "MIXGO_AMIGOS", "MIXGO_PROVIDERS", "MIXGO_SDK", "GO_AST_PROVIDERS", "GO_AST_SDK"):
         env.pop(key, None)
-    bin_dir = FRONT / "bin"
+    bin_dir = frontend / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     subprocess.run([sdk / "bin/go", "build", "-trimpath", "-buildvcs=false", "-mod=readonly",
                     "-o", bin_dir / "amigo-kotlin", "."], env=env, cwd=HERE / "planner", check=True)
@@ -36,7 +36,21 @@ def build_amigo(sdk):
         link.symlink_to("amigo-kotlin")
     if link.readlink() != Path("amigo-kotlin"):
         raise SystemExit(f"Unexpected launcher target: {link.readlink()}")
-    shutil.copyfile(HERE / "amigo.json", FRONT / "amigo.json")
+    shutil.copyfile(HERE / "amigo.json", frontend / "amigo.json")
+
+
+def supports_sdk(sdk, version):
+    """Targets are interchangeable only if the client can parse the selected Go language."""
+    minor = int(version.split(".")[1])
+    for name in ("amigo-kotlin", "kgo-bind"):
+        file = FRONT / "bin" / name
+        if not file.is_file():
+            return False
+        lines = subprocess.check_output([sdk/"bin/go", "version", "-m", file], text=True).splitlines()
+        built = lines[0].split()[-1] if lines else ""
+        if not built.startswith("go1.") or int(built.split(".")[1]) < minor:
+            return False
+    return True
 
 
 def activate(sdk, version, engine, default=True):
@@ -74,7 +88,7 @@ def activate(sdk, version, engine, default=True):
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--go-only", action="store_true", help="Prepare MixGo for one SDK, reuse the existing AmiGo and JVM engine")
+    mode.add_argument("--go-only", action="store_true", help="Prepare MixGo, reuse a compatible AmiGo and the existing JVM engine")
     mode.add_argument("--amigo-only", action="store_true", help="Rebuild the Kotlin AmiGo")
     mode.add_argument("--provider-only", action="store_true", dest="amigo_only", help=argparse.SUPPRESS)
     mode.add_argument("--engine-only", action="store_true", help="Rebuild only the JVM compiler")
@@ -95,7 +109,9 @@ def main():
     env.pop("GOROOT", None)
     info = json.loads(subprocess.check_output([go, "env", "-json", "GOROOT", "GOVERSION"], env=env))
     sdk, version = Path(info["GOROOT"]), info["GOVERSION"]
-    if not (opt.go_only or opt.activate_only):
+    if opt.activate_only and not supports_sdk(sdk, version):
+        parser.error("The installed Go parser is too old or missing. Run bootstrap --go-only --sdk " + str(sdk))
+    if not opt.activate_only and (not opt.go_only or not supports_sdk(sdk, version)):
         build_amigo(sdk)
         if opt.amigo_only:
             return

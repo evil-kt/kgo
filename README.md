@@ -22,6 +22,21 @@ kgo 贡献者基于 [gokotlin 0.12.0-alpha](https://github.com/CaspianVahagn/gok
 
 [十项平台差异与决策记录](docs/adr/0056-kotlin-go-diagnostics.md)列出三项诊断修复和七项保留行为。`./kgo diagnostics --list` 查看清单，`./kgo diagnostics --race --vet` 逐项验证 Go 行为。使用对应版本的 `--js-stdlib /path/to/kotlin-stdlib-js-2.5.0.klib` 可加入 JVM 和 JS 对照。
 
+## 项目内使用
+
+Go 工程可以把 [cmd/kgo](cmd/kgo/main.go) 声明为工具。在工作区中引用本地源码时，先从应用目录执行下列命令。将 `../kgo` 改成实际检出位置。
+
+```sh
+go mod edit -replace=github.com/evil-kt/kgo=../kgo
+go mod edit -require=github.com/evil-kt/kgo@v0.0.0 -tool=github.com/evil-kt/kgo/cmd/kgo
+go tool kgo run .
+go tool kgo test ./...
+```
+
+需要 Go SDK 源码、Python 3.9+ 和 JDK 25。该入口根据所选 Go 模块确定编译器源码，按 SDK、K2 和源码内容在用户缓存中组装，再调用与 `./kgo` 相同的客户端。无须手动激活或在业务目录运行 Gradle。首次构建可以下载锁定并校验摘要的 Maven 依赖。离线构建应提前缓存 Go 依赖并用 `KGO_JARS` 指定本地 JAR 目录。远端模块需要选择一个实际包含 `cmd/kgo` 的版本，并能取得同版本的嵌套模块 `rt`。原来的 MixGo 注册方式仍然有效。
+
+[Gin 与 Fiber 点单服务](examples/web/README.md)共用一份 Kotlin 菜单、内存订单队列和内嵌页面。运行 `./kgo -C examples/web/gin run .` 后打开[本机点单台](http://127.0.0.1:8091/)，可在浏览器中完成点单、制作和取餐。
+
 ## 模块和类型投影
 
 Kotlin AmiGo 0.5.0 沿公开签名补全跨包类型和别名，识别值、指针各自满足的 Go 接口。调用方可直接把 Kotlin lambda 传给 Go 具名函数参数。[混编示例](examples/interop/Main.kt)用同一个 Go 匿名接口接收 Go 指针和 Kotlin 对象。
@@ -144,7 +159,7 @@ KGO_TRACE=1 KGO_EXTRA_AMIGOS="$PWD/amigos/formula/amigo.json" ./kgo -C examples/
 
 `--fetch` 允许从 Maven Central 获取 [默认引擎锁定的 JAR](toolchain/jars25.json) 并检查 SHA-256。离线时可用 `./kgo bootstrap --jars /path/to/jars`。重建可以直接执行 `./kgo bootstrap`。只改 Go 工具时执行 `./kgo bootstrap --go-only`。移动仓库后需再执行一次 bootstrap 以更新激活路径。
 
-同一套 Go 工具可搭配任意已构建且协议兼容的 K2 驱动。以下命令用 1.27.5 构建一次 AmiGo，再单独增加两个宿主和 2.4.21 编译引擎。AmiGo 使用构建它的 Go 解析器，若需要 1.27 新语法，请用 1.27.5 编译它。SDK 目录请替换为本机安装路径。
+同一套 Go 工具可搭配任意已构建且协议兼容的 K2 驱动。以下命令用 1.27.5 构建一次 AmiGo，再单独增加两个宿主和 2.4.21 编译引擎。AmiGo 使用构建它的 Go 解析器。切换到更新的 Go 语言版本时，`--go-only` 会检查 AmiGo 和绑定器，并在解析器过旧时重建它们。`--activate-only` 只检查版本，不做编译。SDK 目录请替换为本机安装路径。
 
 ```sh
 ./kgo bootstrap --sdk "$HOME/go/go1.27.5" --fetch
@@ -248,8 +263,8 @@ fun step(players: Roster, amount: Int): Int {
 
 - AmiGo 看到同一份原始模块，注册顺序不表示依赖关系。多个 AmiGo 输出的函数可以在 Go 类型检查阶段互调。需要在前端解析的跨语言调用可通过 go.exports 服务交换标量函数签名。还没有跨 AmiGo 的联合类型推导或统一消环机制。
 
-- 按模块独立编译，按 Go 包选择构建目标。同一模块的生产 Kotlin 文件一起参与分析。暂不支持跨模块的 Kotlin 依赖环、同时提交另一份 overlay、完整的 Kotlin build tags 和任意 Go 语法跨循环搬迁。合并后的包可能改变反射包路径。
+- 按模块独立编译，按 Go 包选择构建目标。同一模块中匹配当前目标的 Kotlin 文件一起分析。源码模块环可以先联合推断声明，再分模块检查。支持 Kotlin 平台后缀、构建约束与项目内的源文件覆盖。详见[模块和工程输入](toolchain/MODULES.md)。合并后的包可能改变反射包路径。
 - 一个目录对应一个 Kotlin 包，包名末段与本地 Go 包名相同。根目录省略 package 时作为 Go main。当前编译单元可见的 Kotlin 包名应无歧义。类型信息完整的 Go 包使用类型检查器投影，同包混编和依赖未注入符号的包使用本地声明提取。
-- 局部 `var`、可写属性、切片和 map 可以参与字段复制写回。值类型没有对象身份。隐式借用真实地址时会拒绝只读值和临时对象。写回遵循浅复制规则，不保证并发原子性。复杂泛型约束、嵌套容器转换和不可复制类型还有[使用限制](toolchain/PROJECTION.md#适用范围)。
+- 局部 `var`、可写属性、切片和 map 可以参与字段复制写回。值类型没有对象身份。隐式借用真实地址时会拒绝只读值和临时对象。写回遵循浅复制规则，不保证并发原子性。对复杂泛型约束、嵌套容器转换和不可复制类型仍有[使用限制](toolchain/PROJECTION.md#适用范围)。
 - 保留 Go int 调用约定。Kotlin Int 和 UInt 运算使用 32 位，Char 使用 16 位，文本长度和下标按 UTF-16 代码单元处理。从旧版迁移请先看[数字、文本和互操作变更](docs/dialect-audit.md)。标准库的验证范围、Go 表示和已知差异见[移植说明](toolchain/STDLIB.md)。
 - 目前维护编译器、运行时和命令行。[上游 IntelliJ 插件](docs/maintenance.md)随旧工作流归档，kgo 的 IntelliJ PSI 集成还在验证阶段。

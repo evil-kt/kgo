@@ -116,6 +116,66 @@ fun collect(rows: Rows): GoSlice<Int> =
   重新构造。需要保存指定 Go 类型的值时，仍可写 `HandlerFunc { ... }`。
 - 接口匹配和 lambda 转换都在 Kotlin AmiGo 内完成。MixGo 继续接收普通 Go AST。
 
+### 通过 any 传递 Go 函数别名
+
+有些 Go 框架在运行时检查回调类型。以 [Fiber v3 示例](../examples/web/fiber/Main.kt) 为例，
+`Handler` 是 `func(Ctx) error` 的别名。注册方法接收 `any` 或 `...any`，无法从形参推断回调的签名。
+在 Kotlin 中显式保留 Go 别名，让编译器在调用边界将 `GoError?` 转回原生 `error`。
+
+```kotlin
+import go.github.com.gofiber.fiber.v3.AppPtr
+import go.github.com.gofiber.fiber.v3.Handler
+
+fun install(app: AppPtr) {
+    val handler: Handler = { ctx -> ctx.sendString("ok") }
+    app.get("/health", handler)
+}
+```
+
+这条转换适用于编译器可识别的 Go 函数别名。若中途擦除为 `Any?` 或普通 Kotlin 函数类型，
+调用处可能已经没有足够信息还原 Go 签名。
+
+## Go 泛型类型集
+
+Go 的 `T interface{ int | string }` 表示允许的类型集合。kgo 保留泛型签名，可以显式传入
+类型参数，也可以由 Kotlin 从实参或返回值的预期类型推断。默认值是变长参数时，省略它也能调用。
+
+```kotlin
+import go.github.com.gofiber.fiber.v3.Ctx
+import go.github.com.gofiber.fiber.v3.getReqHeader
+import go.github.com.gofiber.fiber.v3.params
+import go.github.com.gofiber.fiber.v3.query
+import kotlin.go.GoSlice
+
+fun read(ctx: Ctx) {
+    val page = query<Int>(ctx, "page", 1)
+    val enabled = query(ctx, "enabled", false)
+    val id = params<Long>(ctx, "id")
+    val weight: Double = getReqHeader(ctx, "X-Weight")
+    val tag = query<GoSlice<UByte>>(ctx, "tag").decodeToString()
+    println("$page $enabled $id $weight $tag")
+}
+```
+
+- 绑定器从具名或匿名接口中收集候选类型，跟随别名、嵌入和跨包引用。它在 Go 的
+  `go/types` 中用完整约束逐项验证，因而保留交集的限制。私有约束名称不会成为 Kotlin 调用方的依赖。
+- `int` 只接受 Go 的 `int`，`~int` 还接受底层类型为 `int` 的 Go 定义类型。
+  泛型实参决定实际的 Go 类型，`Int` 对应 `int`，`UInt` 对应 `uint`。
+  `int32`、`uint32`、`uintptr` 可分别用 `GoInt32`、`GoUInt32`、`GoUintptr` 表示。
+  `[]byte` 对应 `GoSlice<UByte>`。不会把不同位宽强行合并为一个重载。
+- 生成的 `@gokotlin.GoTypeSet` 供 kgo 使用。K2 完成类型推断后，构建与 kCore 分析进程
+  在同一处校验调用和泛型类实参，违反约束会在 Kotlin 源码处给出 `KGO_TYPE_SET`。
+  独立的 Kotlin/JVM 编译器不执行这项检查。单独的 `comparable` 会预先拒绝可确认不能
+  比较的 Go 切片、映射、函数和结构体。依赖具体实例化布局的可比较性由 Go 最终检查。
+- `S ~[]E` 和 `M ~map[K]V` 这类依赖其他类型参数的容器仍由元素类型重建。闭合的
+  `~[]byte` 等约束保留自己的类型参数。只能表达部分候选时仅开放可表示的类型。
+  带方法限制的开放类型集、任意依赖型联合和复杂匿名布局仍有限制。对于空集或没有可用候选的
+  声明，`kgobind` 会输出 `omitted` 原因。升级时需要一起重建 Go 绑定器和 Kotlin 引擎。
+
+[独立验证用例](tests/verify_typesets.py)覆盖正例和非法实参。
+[Fiber 请求测试](../examples/web/fiber/parameters_test.kt)同时使用框架的泛型函数和
+`gofiber/utils/v2` 的私有类型集。
+
 ## 选择错误处理方式
 
 | 用法 | Go 返回 `(T, error)` 时 | 适合的场景 |
@@ -286,13 +346,43 @@ KGO_TRACE=1 go build .
   `import go.github.com.google.uuid as ids`，然后调用 `ids.newString()`。
   类型仍然单独按名字导入。
 
+## 空值、复数与多返回值
+
+`nil` 允许性由原生类型、已登记契约和可验证的分配事实决定。普通 Go 注释不会改变返回值的空值契约。
+返回结构体指针的查询默认可空。只有函数体为单个直接返回分配表达式，或存在明确契约时，
+才提供非空返回类型。识别 `&T{...}`、内建 `new`、`make` 和函数字面量，不相信被遮蔽的同名函数。
+即使 Go 返回的 error 为 nil，另一个结果也可能为空。原始入口保留可空指针。只有已登记成功
+契约的 `OrThrow` 入口才提供非空结果，例如 `os.Open`。其他调用需要非空时请在 Kotlin 调用点显式检查。
+部分旧代码会因此收到 K2 诊断。带标准锁或已识别 noCopy 标记的命名结构体不再提供按值构造
+与指针解引用复制。对这类对象使用指针入口。
+
+`kotlin.go.GoComplex64`、`GoComplex128` 分别保留原生复数布局，使用 `complex64`、`complex128` 构造，
+通过 `real`、`imaginary` 访问分量，也可以使用 `toComplex64()` 或 `toComplex128()` 转换。
+浮点分量宽度分别为 Float 和 Double。
+
+当普通函数或具体方法返回超过三个值时，使用生成的具名结果类。它按声明顺序提供
+`componentN`，未命名槽使用 `value1` 等名称。以下代码对 Go 的 `(*net.UDPConn).ReadMsgUDP`
+执行一次调用，在出错时仍然可读部分结果。
+
+```kotlin
+val message = socket.readMsgUDP(buffer, control)
+val (n, oobn, flags, address, error) = message
+```
+
+在原始入口中，末尾的 error 映射为 `error: GoError?`。`readMsgUDPOrThrow` 检查错误后返回普通值，
+`readMsgUDPResult` 返回 Kotlin Result。四个及以上返回槽的载体使用 Go 内联结构布局。
+[网络测试](tests/fixtures/netresults/Main.kt)使用未连接的套接字测试错误分支。
+[投影测试](tests/fixtures/contracts/Main.kt)同时覆盖部分成功、宽度转换、调用次数和解构。
+
+无嵌入且字段全部导出的匿名结构体可按字段顺序、标签和实际布局投影为值类型。可在可写位置
+更新字段并传回 Go。泛型调用返回多个结果时可以直接解构，类型实参与参数转换沿用普通调用的规则。
+
 ## 适用范围
 
 - 同包 Go 文件先提取语法声明。具名回调和匿名接口可在不读取函数体的情况下补做
   类型检查，支持由内建类型和本包已知类型构成的完整签名。混编包中依赖尚未注入的
   Kotlin 声明或尚未解析的外部类型的签名可能不可用。最后仍由 Go 对注入结果做完整检查。
-- 支持常见的泛型函数、泛型结构体、回调、具名类型和接口。复杂类型集、匿名结构体、
-  特殊指针组合、需要逐项转换的嵌套容器和超出 Pair 或 Triple 的任意结果列表仍有
-  限制。遇到未映射声明时请同时检查生成文件的 `omitted` 说明和原始模型。
-- 不保证对所有方法推断无副作用，也不会推断 Go 的不可复制约定。含锁等不可复制
+- 支持常见的泛型函数、泛型结构体、回调、具名类型和接口。依赖型联合约束、含私有或嵌入字段的匿名结构体、
+  特殊指针组合、需要逐项转换的嵌套容器和多返回值回调仍有限制。遇到未映射声明时请同时检查生成文件的 `omitted` 说明和原始模型。
+- 不保证对所有方法推断无副作用，也不能识别所有 Go 库自定义的不可复制约定。含锁等不可复制
   对象请使用指针。原生值不提供 Kotlin 引用身份。

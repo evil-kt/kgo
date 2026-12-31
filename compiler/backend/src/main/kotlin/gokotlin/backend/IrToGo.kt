@@ -162,6 +162,12 @@ class IrToGo(
     private fun isTestFile(file: IrFile): Boolean =
         file.fileEntry.name in testFiles || file.declarations.any { it.origin == GoktOrigins.TEST_ENTRY || it.origin == GoktOrigins.TEST_IGNORED }
 
+    /** Kotlin val backing variables are Go vars, but a cycle facade may
+     * safely read their initialized value. Never infer immutability from
+     * the initializer or from the Go name alone. */
+    private val immutable = mutableMapOf<IrFile, MutableSet<String>>()
+    fun immutableGlobals(file: IrFile): Set<String> = immutable[file].orEmpty()
+
     /** Package names already allocated by GoNaming, including unreferenced declarations. */
     var packageNames: Set<String> = emptySet()
         private set
@@ -551,6 +557,8 @@ class IrToGo(
 
         private fun backingVariable(p: IrProperty, field: org.jetbrains.kotlin.ir.declarations.IrField, decls: MutableList<GoDecl>) {
             val name = names.property(p)?.let { ident(p, it) } ?: return
+            if (!p.isVar && !p.isDelegated && field.isFinal)
+                immutable.getOrPut(file) { linkedSetOf() }.add(name)
             val type = declType(p, field) ?: return
             // a top-level `lateinit var` is the holder `rt.Lateinit[T]`: its reads and writes check and mark it (P-21, Q193)
             if (p.isLateinit && field.initializer == null) { decls += VarDecl(name, lateinitType(type), pos = pos(p), doc = doc(p)); return }

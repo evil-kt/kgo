@@ -191,8 +191,14 @@ func TestNative(t *testing.T) { if lib.Number(5)!=42 {t.Fatal("native ABI")} }
             d.chmod(0o755)
     print("PASS cold proxy, go.sum, read-only dependency and offline K2 cache reuse", flush=True)
 
+    # A module SCC first infers headers together, then each owner is checked
+    # separately. This must not leak an internal declaration to its neighbour.
     put("lib/api/Loop.kt", "package dev.counter\nimport dev.mid.result\nfun loop() = result()\n")
-    r = go("app", "build", ".", fail=True, GOWORK=str(work))
-    assert "Kotlin module cycle:" in r.stderr and "example.test/lib" in r.stderr and "example.test/mid" in r.stderr, r
-    assert_cache(r, 0, 0)
-    print("PASS cross-module cycles rejected before starting K2", flush=True)
+    r = go("app", "run", ".", GOWORK=str(work))
+    assert r.stdout == "42\n" and "kotlin: SCC" in r.stderr, r
+    assert go("app", "run", ".", GOWORK=str(work)).stdout == "42\n"
+    put("mid/Mid.kt", "package dev.mid\nimport dev.counter.secret\nfun result() = secret()\n")
+    denied = go("app", "build", ".", fail=True, GOWORK=str(work))
+    assert "secret" in denied.stderr and ("private" in denied.stderr or "internal" in denied.stderr), denied
+    assert all(path.read_bytes() == data for path, data in snapshot.items())
+    print("PASS cross-module cycle, warm reuse and internal visibility", flush=True)

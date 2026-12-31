@@ -98,3 +98,30 @@ func UsingReader(v aliases.TextReader) Sibling         { return v }
 func Combine(a interface{ Add(n int) int }, b interface{ Text() string }) int {
 	return a.Add(len(b.Text()))
 }
+
+// Kotlin keywords in Go parameter names must be escaped exactly once when
+// the generated OrThrow and Result extensions forward their arguments.
+type Storage interface {
+	Put(key string, val int) error
+}
+type storage struct{}
+
+func Store() Storage { return &storage{} }
+func (*storage) Put(key string, val int) error {
+	if key != "answer" || val != 42 {
+		return Sentinel
+	}
+	return nil
+}
+
+// A router may accept an untyped argument and check the Go function type later.
+type Visitor = func(int) error
+
+func CallVisitor(handler any) bool {
+	visit, ok := handler.(Visitor)
+	return ok && visit(42) == nil && visit(0) == Sentinel
+}
+
+func CallVisitors(handlers ...any) bool {
+	return len(handlers) == 2 && CallVisitor(handlers[0]) && CallVisitor(handlers[1])
+}

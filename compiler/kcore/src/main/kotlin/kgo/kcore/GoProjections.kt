@@ -40,6 +40,8 @@ class GoProjections(private val files: Map<String, Source> = emptyMap()) : Proje
             val args = annotation.find(file.text, span.start)?.takeIf { it.range.first < span.end }
                 ?.groupValues?.get(1) ?: return@forEachHeader
             val attributes = attr.findAll(args).associate { it.groupValues[1] to it.groupValues[2] }
+            // Carrier records have no declaration of their own in Go.
+            if (attributes["shape"] in setOf("results", "record")) return@forEachHeader
             val name = attributes["name"] ?: return@forEachHeader
             val pkg = attributes["pkg"] ?: file.path.removePrefix("bindings/go/").removeSuffix(".kt")
             val owner = nativeOwners[file.path to owners] ?: owners

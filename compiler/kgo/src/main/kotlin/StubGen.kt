@@ -237,12 +237,24 @@ val NON_NULL_DEFAULTS = listOf(
     "net/http.MaxBytesReader", "net/http.Request.URL", "crypto/hmac.New",
     "net/http/httptest.NewRequest", "net/http/httptest.NewRecorder", "net/http/httptest.NewServer",
     "bufio.NewScanner", "bufio.NewReader", "bufio.NewWriter",
-    "bytes.NewBuffer", "bytes.NewReader", "strings.NewReader",
+    "bytes.NewBuffer", "bytes.NewReader", "bytes.NewBufferString", "strings.NewReader",
+    "encoding/csv.NewReader", "encoding/csv.NewWriter", "encoding/json.NewEncoder", "encoding/json.NewDecoder",
+    "net/url.Parse", "net/url.ParseRequestURI", "net/url.URL.Parse", "net/url.URL.ResolveReference",
+    "net/http.NewRequest", "net/http.NewRequestWithContext", "net/http.NewServeMux",
+    "net/http.Get", "net/http.Head", "net/http.Post", "net/http.PostForm", "net/http.Client.Do",
+    "os.Open", "os.Create", "os.OpenFile", "os.CreateTemp", "regexp.Compile", "regexp.MustCompile",
+    "time.NewTicker", "time.NewTimer", "time.After", "math/big.NewInt", "math/big.NewFloat", "math/big.NewRat",
     // P-278: log/slog (New: "the given non-nil Handler"; the handlers' constructors return &handler), database/sql (QueryRow*: "always returns a non-nil value"; BeginTx: a *Tx whenever
     // err is nil, its doc only says opts "may be nil")
     // testing.T/B/F.Context is not listed: the stubs declare it on the interface testing.TB only, and an interface method cannot be listed (Q689)
     "log/slog.New", "log/slog.NewJSONHandler", "log/slog.NewTextHandler",
-    "database/sql.DB.BeginTx", "database/sql.Conn.BeginTx",
+    // Command always constructs a Cmd. The SQL wrappers return an allocated
+    // Rows/Tx on the success path only. The raw (pointer,error) remains nullable.
+    "os/exec.Command", "os/exec.CommandContext",
+    "database/sql.DB.Begin", "database/sql.DB.BeginTx", "database/sql.Conn.BeginTx",
+    "database/sql.DB.Query", "database/sql.DB.QueryContext", "database/sql.Conn.QueryContext",
+    "database/sql.Tx.Query", "database/sql.Tx.QueryContext",
+    "database/sql.Stmt.Query", "database/sql.Stmt.QueryContext",
     "database/sql.DB.QueryRow", "database/sql.DB.QueryRowContext", "database/sql.Tx.QueryRow", "database/sql.Tx.QueryRowContext", "database/sql.Conn.QueryRowContext",
     // P-315 (RW-16): io.Discard ("a Writer on which all Write calls succeed", `var Discard Writer = discard{}`) and net.Listener.Addr ("returns the listener's network
     // address"; TCPListener / UnixListener return the address they listen on), an interface method: the call through the interface is checked, a Kotlin implementation may
@@ -411,17 +423,6 @@ private val RESERVED_MEMBERS = listOf("copy", "toString", "hashCode", "equals")
 /** P-295: the members of `Any`, which a member of the qualifier object must not hide. */
 private val ANY_MEMBERS = listOf("toString", "hashCode", "equals")
 
-/** `\bnil\b`, case-insensitive as the JVM's (ASCII) is. */
-private val NIL_WORD = mustCompile("""\b[nN][iI][lL]\b""")
-
-/** What a Go doc says about an error or a non-nil value, not about a nil result (`PackageStub.NIL_ABOUT_ERRORS`; `\s` is the JVM's, ASCII case-insensitive). */
-private val NIL_ABOUT_ERRORS = run {
-    val s = """[ \t\n\x0B\f\r]"""
-    val nil = "[nN][iI][lL]"
-    val err = "(?:[eE][rR][rR]|[eE][rR][rR][oO][rR]|[eE][rR][rR][oO][rR][sS])"
-    mustCompile("""\b[nN][oO][nN]-$nil\b|\b$err$s*(?:[iI][sS]|==|!=|[wW][aA][sS])$s*(?:[nN][oO][tT]$s+)?$nil\b|\b$nil$s+(?:[eE][rR][rR]|[eE][rR][rR][oO][rR])[sS]?\b""")
-}
-
 private val APPENDS = mustCompile("""\bappends\b""")
 
 /** `\.(\s|$)` of the JVM: `$` is the end, or before a line terminator at the end (U+0085 is the one that `lines()` leaves). */
@@ -451,6 +452,74 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
         return "// go-source $file:${src.line}:${src.column} $sig\n" + text
     }
     val top = NameScope(emptyList())
+    // Distinct class names are part of Kotlin's API. The Go layout is a
+    // structural record determined by component order, independent of names.
+    private val records = linkedMapOf<String, String>()
+    init { if (native) types.literal = ::literalStruct }
+
+    private fun literalStruct(type: TypeRef): String {
+        val fields = type.fields
+        if (fields.any { types.conv(it.type) !in setOf("", "int32", "uint32", "uintptr") })
+            throw Unmappable("anonymous struct field requires a conversion")
+        val args = fields.map { types.sliceElement(it.type) }
+        val names = fields.joinToString(",") { it.name }
+        val tags = fields.joinToString(",") {
+            java.util.Base64.getEncoder().encodeToString(it.tag.toByteArray())
+        }
+        val layout = java.security.MessageDigest.getInstance("SHA-256").digest("$names:$tags".toByteArray())
+        var name = "GoRecord_" + java.util.HexFormat.of().formatHex(layout, 0, 8)
+        while (pkg.types.any { it.name == name }) name += "_"
+        if (name !in records) {
+            val scope = NameScope(emptyList())
+            val params = fields.indices.joinToString(", ") { "T${it+1}" }
+            records[name] = buildString {
+                appendLine(annotation(name = name, pkg = pkg.path, recv = "value", shape = "record",
+                    typeParams = names, params = tags))
+                appendLine("public external class $name<$params> private constructor() : kotlin.go.GoStruct {")
+                fields.forEachIndexed { i, field ->
+                    val prop = stubEscape(scope.claim(field.name, stubLowerCamel(field.name)))
+                    appendLine("    " + annotation(name = field.name))
+                    appendLine("    public var $prop: T${i+1}")
+                }
+                append("}")
+            }
+        }
+        return args.joinToString(", ", "$name<", ">")
+    }
+
+    private val recordNames = mutableMapOf<List<String>, String>()
+
+    private fun resultType(call: Callable, parts: List<String>, owner: String = ""): String {
+        if (!native || parts.size <= 3 || call.goName.isEmpty()) return types.tuple(parts)
+        val raw = parts.size == call.results.size
+        val resultNames = call.results.take(parts.size).mapIndexed { i, p ->
+            if (raw && i == parts.lastIndex && p.type.isError) "error"
+            else p.name.takeUnless { it.isEmpty() || it == "_" } ?: "value${i+1}"
+        }
+        val preferred = owner + call.goName + (if (raw) "Result" else "Values")
+        val name = recordNames.getOrPut(listOf(preferred) + resultNames) {
+            var chosen = preferred
+            while (chosen in records || pkg.types.any { it.name == chosen || it.name + "Ptr" == chosen }) chosen += "_"
+            val fields = NameScope(listOf("equals", "toString", "hashCode"))
+            val params = parts.indices.joinToString(", ") { "T${it+1}" }
+            records[chosen] = buildString {
+                appendLine(annotation(name = chosen, pkg = pkg.path, shape = "results"))
+                appendLine("public external class $chosen<$params> private constructor() {")
+                for ((i, n) in resultNames.withIndex()) {
+                    val number = i + 1
+                    val field = stubEscape(fields.claim(n, stubLowerCamel(n)))
+                    val accessor = "\\\$0.V$number"
+                    appendLine("    @get:gokotlin.internal.GoIntrinsic(\"$accessor\")")
+                    appendLine("    public val $field: T$number")
+                    appendLine("    @gokotlin.internal.GoIntrinsic(\"$accessor\")")
+                    appendLine("    public operator fun component$number(): T$number")
+                }
+                append("}")
+            }
+            chosen
+        }
+        return "$name<${parts.joinToString(", ")}>"
+    }
 
     /** The Kotlin name of each method of the stub as claimed (the last claim of a method counts), for the code that calls it ([interfaceTwins]). */
     val kotlinNames = ArrayList<Pair<BindMethod, String>>()
@@ -504,7 +573,8 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
             if (!text.startsWith("// omitted") && kotlinNameOf(v.name) !in ANY_MEMBERS) qualifierMembers.add(text)
         }
         val source = if (pkg.module == "std" || pkg.module.isEmpty()) "standard library" else "module ${pkg.module}${if (pkg.moduleVersion.isEmpty()) "" else "@" + pkg.moduleVersion}"
-        val names = top.names() + pkg.types.map { stubEscape(it.name) }
+        members.addAll(records.values)
+        val names = top.names() + pkg.types.map { stubEscape(it.name) } + records.keys
         return PackageBody(pkg.path, pkg.module, source, members, qualifierMembers, names, pkg.name, clientImports.values.toList())
     }
 
@@ -601,7 +671,13 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
         // P-287: the `?` of `GoError?` is the result's, not the alias's
         val bare = if (t.kind == "named" && types.funcAliasConv(t) != null || native && t.underlying?.kind == "func")
             target else target.removeSuffix("?")
-        sb.append("public typealias $name$tps = $named${if (bare.isEmpty()) target else bare}")
+        // K2 expands a Go alias of an unnamed function. Preserve its ABI on
+        // the type itself for calls through any / ...any, which have no parameter token.
+        val callback = t.underlying?.takeIf { native && t.kind == "alias" && it.kind == "func" }
+            ?.let { types.conv(it) }?.takeIf { it.startsWith("fn:") }
+        val expansion = if (callback != null) "@gokotlin.GoName(callback = ${kotlinString(callback)}) ($target)"
+            else named + bare.ifEmpty { target }
+        sb.append("public typealias $name$tps = $expansion")
         if (t.kind == "named" && t.methods.isNotEmpty()) {
             sb.append("\n// omitted: methods of ${t.name} (${t.methods.joinToString(", ") { it.name }}): the program does not call them; Go does, on a ${t.name} value: the compiler converts a Kotlin-built ${t.name} where it is passed as an `any` (a value that comes from Go keeps them)")
         }
@@ -626,7 +702,9 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
         val scope = NameScope(RESERVED_MEMBERS)
         if (callback != null) scope.claim("invoke", "invoke")
         val body = ArrayList<String>()
-        if (t.kind == "struct") {
+        if (!pointer && fact?.noCopy == true) {
+            body.add("private constructor()")
+        } else if (t.kind == "struct") {
             val init = if (native && !pointer) "empty" else "zero"
             body.add("@gokotlin.GoName(recv = \"$init\")\npublic constructor()")
         } else if (pointer) {
@@ -634,7 +712,7 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
         } else if (native && t.underlying?.kind == "array") {
             body.add("@gokotlin.GoName(recv = \"empty\")\npublic constructor()")
         }
-        val empty = if (pointer) null else emptyConstructor(t)
+        val empty = if (pointer || fact?.noCopy == true) null else emptyConstructor(t)
         if (empty != null) body.add(empty)
         if (!isInterface) {
             for (f in t.fields) body.add(located(t.name+"."+f.name, field(f, scope, "")))
@@ -680,7 +758,7 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
             body.addAll(floatConversions(t, scope))
             body.addAll(containerMembers(t, scope))
         }
-        if (native && !isInterface) {
+        if (native && !isInterface && fact?.noCopy != true) {
             val typeArgs = typeArguments(t.typeParams)
             if (pointer) {
                 val deref = stubEscape(scope.claim("deref", "deref"))
@@ -700,6 +778,9 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
         val attributes = buildString {
             if (shape.isNotEmpty()) append(", shape = \"$shape\"")
             if (pointer || fact?.comparable == true) append(", comparable = true")
+            if (native && !pointer && t.kind == "named" && u != null) {
+                constraintKey(u)?.let { append(", underlying = " + kotlinString(it)) }
+            }
             if (!callback.isNullOrEmpty()) append(", callback = " + kotlinString(callback))
             if (native && isInterface) append(", methodCount = ${t.methods.size}")
         }
@@ -926,8 +1007,16 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
     fun field(f: BindField, scope: NameScope, via: String): String {
         val name = scope.claim(f.name, stubLowerCamel(f.name))
         return try {
-            // P-140: a receive-only channel field is made by the constructor of its struct: non-null, like a channel result
-            val type = types.map(f.type, if (f.type.kind == "chan" && f.type.dir == "recv") POS_ELEMENT else POS_FIELD)
+            // Never copy a lock out of a field. GoCalls takes the address
+            // of this place and Writeback checks addressability for values.
+            val t = f.type
+            if (native && t.kind == "named" && index.fact(t.pkg, t.name)?.noCopy == true) {
+                val ptr = stubQualified(t.pkg, index.pointerName(t.pkg, t.name), pkg.path)
+                val args = if (t.args.isEmpty()) "" else t.args.joinToString(", ", "<", ">") { types.map(it, POS_ELEMENT) }
+                val binding = annotation(name = f.name, recv = "borrow", via = via, returns = "val")
+                return "$binding\npublic val ${stubEscape(name)}: $ptr$args"
+            }
+            val type = types.map(f.type, POS_FIELD)
             // P-236 (GK-063): a field of `bind.nonNull` is non-null, its read is checked
             var listed: String? = null
             if (f.listed) {
@@ -956,11 +1045,11 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
             kotlinNames.add(Pair(m, name))
             // a method of a Go interface, and the method of a class that implements it, is written by Kotlin code that is called by Go: its parameters are `received`
             // P-315: a listed interface method lists the methods that implement it (a struct's, an interface's that extends it): one non-null result through every type
-            fun shape(view: View) = signature(call, recv == "interface" || override, owner != null && !override && isFluent(owner, m), m.listed || (override && superListed), false, nilParams, view)
+            fun shape(view: View) = signature(call, recv == "interface" || override, m.listed || (override && superListed), nilParams, view, owner?.name.orEmpty())
             val primary = shape(View())
             val sb = StringBuilder()
             kdoc(kdocText(m.doc, m.results, primary.error), "", sb)
-            val raw = native && primary.error && primary.values <= 2
+            val raw = native && primary.error
             val throwing = if (raw) scope.view(m.name, name, "OrThrow", methodOriginals) else name
             val twinName = if (!twin || !primary.error) null else if (native) scope.view(m.name, name, "Result", methodOriginals) else scope.claim(m.name + "Result", name + "Result")
             // Interfaces declare just the canonical method. A concrete
@@ -971,7 +1060,7 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
                 val overrides = override && index == 0
                 if (index > (if (adaptersOnly) 1 else 0)) sb.append("\n\n")
                 if (raw) {
-                    val rawType = types.tuple(m.results.map { types.map(it.type, POS_RESULT) })
+                    val rawType = resultType(call, m.results.map { types.map(it.type, POS_RESULT) }, owner?.name.orEmpty())
                     sb.append(annotation(name = m.name, recv = recv, results = m.results.size, via = via,
                         params = sig.paramConv, returns = convs(m.results.map { it.type }))).append('\n')
                     sb.append("public ${if (overrides) "override " else ""}fun ${stubEscape(name)}(${sig.params}): $rawType$nativeBody")
@@ -997,7 +1086,7 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
 
     fun callOperator(f: TypeRef, scope: NameScope, callback: Boolean = false): String {
         if (!callback) scope.claim("invoke", "invoke")
-        val sig = signature(Callable("", "", f.params, f.variadic, f.results), callback, false, false, false)
+        val sig = signature(Callable("", "", f.params, f.variadic, f.results), callback, false)
         if (native && sig.error && sig.values <= 2) {
             val raw = types.tuple(f.results.map { types.map(it.type, POS_RESULT) })
             return annotation(recv = "call", results = f.results.size, params = sig.paramConv, returns = convs(f.results.map { it.type })) +
@@ -1049,43 +1138,6 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
     }
 
     // ------------------------------------------------------------ functions
-
-    /** P-111 (Q456): a builder step of the Go convention: its result is non-null in Kotlin. */
-    fun isFluent(t: BindType, m: BindMethod): Boolean {
-        if (!m.pointerRecv || m.params.isEmpty() || m.results.size != 1 || mentionsNil(m.doc)) return false
-        val r = m.results[0].type
-        if (r.kind != "pointer") return false
-        val e = r.elem ?: return false
-        return e.kind == "named" && e.pkg == pkg.path && e.name == t.name
-    }
-
-    /** P-111 / P-127: a function whose only result is a pointer to one of its package's structs and whose doc does not mention nil is non-null. */
-    fun isConstructor(f: BindFunc): Boolean {
-        if (f.results.size != 1 || mentionsNil(f.doc)) return false
-        val r = f.results[0].type
-        if (r.kind != "pointer") return false
-        val e = r.elem ?: return false
-        return e.kind == "named" && e.pkg == pkg.path && index.type(e.pkg, e.name)?.kind == "struct"
-    }
-
-    /** P-160: a functional option or a similar maker of one of the package's defined func types, that takes no value of that type and whose doc does not mention nil. */
-    fun isFuncOption(f: BindFunc): Boolean {
-        if (f.results.size != 1 || mentionsNil(f.doc)) return false
-        val r = f.results[0].type
-        if (!types.isOwnFuncType(r)) return false
-        return f.params.none { mentions(it.type, r) }
-    }
-
-    fun mentions(t: TypeRef?, r: TypeRef): Boolean {
-        if (t == null) return false
-        if (t.kind == "named" && t.pkg == r.pkg && t.name == r.name) return true
-        return t.args.any { mentions(it, r) } || mentions(t.elem, r) || mentions(t.key, r) || t.params.any { mentions(it.type, r) } || t.results.any { mentions(it.type, r) }
-    }
-
-    /** P-160: the doc of a function with a `(T, error)` result says that the value can be nil without an error. */
-    fun mentionsNilResult(doc: String): Boolean = mentionsNil(NIL_ABOUT_ERRORS.replaceAllLiteralString(doc, " "))
-
-    fun mentionsNil(doc: String): Boolean = NIL_WORD.matchString(doc)
 
     /** The Kotlin element type of a variadic parameter (P-164): a func, interface or pointer element takes `nil` where Kotlin passes it. */
     fun variadicElement(elem: TypeRef, received: Boolean): String {
@@ -1140,8 +1192,8 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
         return listOf(primary) + views.drop(1).map(shape)
     }
 
-    private fun signature(c: Callable, received: Boolean, nonNull: Boolean, listed: Boolean, option: Boolean,
-                          nilParams: Set<Int> = emptySet(), view: View = View()): Signature {
+    private fun signature(c: Callable, received: Boolean, listed: Boolean,
+                          nilParams: Set<Int> = emptySet(), view: View = View(), owner: String = ""): Signature {
         val pos = if (received) POS_RECEIVED else POS_PARAM
         val used = mutableSetOf<String>()
         // P-68: the leading slice of an append-style function takes `null`
@@ -1175,20 +1227,18 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
         val accessor = c.params.isEmpty() && c.results.size == 1 && c.results[0].type.isError && c.goName == "Err"
         val error = c.results.isNotEmpty() && c.results[c.results.size - 1].type.isError && !accessor
         val values = if (error) c.results.dropLast(1) else c.results
-        // P-140: a function whose only result is a channel and whose doc does not mention nil returns a channel that is there
-        val channel = !error && values.size == 1 && values[0].type.kind == "chan" && !mentionsNil(c.doc)
-        val mapped = ArrayList<String>()
-        for (i in values.indices) mapped.add(types.map(values[i].type, if ((nonNull || channel) && i == 0) POS_ELEMENT else POS_RESULT))
+        // A successful error return does not prove that the value is non-nil.
+        val mapped = values.map { types.map(it.type, POS_RESULT) }
         val checked = ArrayList<Int>()
-        if (listed || option || (error && values.size == 1 && (received || !mentionsNilResult(c.doc)))) {
+        if (listed) {
             for (i in values.indices) if (nonNullForm(values, mapped, i, listed) != null) checked.add(i)
         }
         val finals = ArrayList<String>()
         for (i in mapped.indices) finals.add(if (i in checked) nonNullForm(values, mapped, i, listed)!! else mapped[i])
-        val valueType = types.tuple(finals)
+        val valueType = resultType(c, finals, owner)
         val returns = if (valueType == types.unit()) "" else ": $valueType"
         val paramConv = if (conversions.all { it.isEmpty() }) "" else conversions.joinToString(",")
-        return Signature(params, returns, valueType, values.size, error, paramConv, convs(values.map { it.type }), names, c.variadic && !view.singleCallback, types.tuple(mapped), checked.joinToString(","))
+        return Signature(params, returns, valueType, values.size, error, paramConv, convs(values.map { it.type }), names, c.variadic && !view.singleCallback, resultType(c, mapped, owner), checked.joinToString(","))
     }
 
     /** P-160, P-236: the non-null form of the value result [i], or null when it has none or is already that. */
@@ -1238,7 +1288,7 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
     /** P-168 (GK-033): the KDoc of a function whose Go result is a tuple with an error starts with that Go result list. */
     fun kdocText(doc: String, results: List<BindParam>, error: Boolean): String {
         if (!error || results.size < 2) return doc
-        if (native && results.size <= 3) {
+        if (native) {
             val contract = "Returns all Go results, including the error and any partial value."
             return if (doc.isBlank()) contract else "$contract\n\n$doc"
         }
@@ -1270,21 +1320,21 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
             // P-26 (Q157): a type parameter with a core type (`S ~[]E`) is the slice / map itself in Kotlin
             val cores = HashMap<String, TypeRef>()
             for (tp in f.typeParams) {
-                val core = coreType(tp.constraint)
+                val core = coreType(tp)
                 if (core != null) cores[tp.name] = core
             }
             types.typeParams = f.typeParams.map { it.name }.toSet()
             types.substitutions = cores
-            val kept = f.typeParams.filter { cores[it.name] == null }
+            val kept = f.typeParams.filter { it.name !in types.substitutions }
             val tps = typeParameters(kept)
             val call = Callable(f.name, f.doc, f.params, f.variadic, f.results)
-            fun shape(view: View) = signature(call, false, isConstructor(f), f.listed, isFuncOption(f), view = view)
+            fun shape(view: View) = signature(call, false, f.listed || positions[f.name]?.nonNil == true, view = view)
             val primary = shape(View())
             val tokens = typeTokens(f.typeParams, f.params.map { it.type } + f.results.map { it.type }, cores)
             val name = top.claim(f.name, if (pkg.kotlinPackage == null) stubLowerCamel(f.name) else f.name)
             val sb = StringBuilder()
             kdoc(kdocText(f.doc, f.results, primary.error), "", sb)
-            val raw = native && primary.error && primary.values <= 2
+            val raw = native && primary.error
             val throwing = if (raw) top.view(f.name, name, "OrThrow", topOriginals) else name
             val twin = if (!primary.error) null else if (native) top.view(f.name, name, "Result", topOriginals) else top.claim(f.name + "Result", name + "Result")
             for ((index, sig) in inputVariants(call, primary, true, ::shape).withIndex()) {
@@ -1293,7 +1343,7 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
                     // All results, including error, are physical results. The
                     // existing conversion pipeline wraps the final error after
                     // evaluating the call once. Partial values remain available.
-                    val rawType = types.tuple(f.results.map { types.map(it.type, POS_RESULT) })
+                    val rawType = resultType(call, f.results.map { types.map(it.type, POS_RESULT) })
                     sb.append(annotation(name = f.name, pkg = pkg.path, results = f.results.size, params = sig.paramConv,
                         returns = convs(f.results.map { it.type }), typeParams = tokens)).append('\n')
                     sb.append("public external fun ${if (tps.isEmpty()) "" else "$tps "}${stubEscape(name)}(${sig.params}): $rawType\n\n")
@@ -1316,10 +1366,20 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
     }
 
     /** P-26 (Q157): the core type of a constraint that is exactly `~[]E` / `~map[K]V`, else null. */
-    fun coreType(c: TypeRef): TypeRef? {
-        if (c.kind != "interface" || c.methods.isNotEmpty() || c.embeds.isNotEmpty() || c.unions.size != 1 || c.unions[0].size != 1) return null
-        val t = c.unions[0][0].type
-        return if (t.kind == "slice" || t.kind == "map") t else null
+    private fun coreType(tp: BindTypeParam): TypeRef? {
+        val c = tp.constraint
+        val term = if (native && tp.terms != null) tp.terms.singleOrNull() else {
+            if (c.kind != "interface" || c.methods.isNotEmpty() || c.embeds.isNotEmpty()) return null
+            c.unions.singleOrNull()?.singleOrNull()
+        }
+        val t = term?.type ?: return null
+        // Only a *dependent* container is reconstructed from other type
+        // arguments. A closed case like []byte must retain its own parameter.
+        return when {
+            t.kind == "slice" && t.elem?.kind == "typeparam" -> t
+            t.kind == "map" && t.key?.kind == "typeparam" && t.elem?.kind == "typeparam" -> t
+            else -> null
+        }
     }
 
     /** P-26 (Q159, Q157): the `typeParams` token of every Go type parameter of a declaration, comma separated, empty when all are plain. */
@@ -1423,12 +1483,13 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
                 if (m.name in inherited || last == null || !last.type.isError || (m.name == "Err" && m.params.isEmpty() && m.results.size == 1)) continue
                 val member = kotlinName(m) ?: continue
                 try {
-                    val sig = signature(Callable(m.name, m.doc, m.params, m.variadic, m.results), true, false, false, false, m.nilParams)
+                    val sig = signature(Callable(m.name, m.doc, m.params, m.variadic, m.results), true, false, m.nilParams)
                     val self = stubEscape(t.name) + typeArguments(t.typeParams)
                     val tps = typeParameters(t.typeParams)
                     val twin = stubEscape(stubLowerCamel(m.name) + "Result")
                     val args = ArrayList<String>()
-                    for (i in sig.names.indices) args.add((if (sig.variadic && i == sig.names.size - 1) "*" else "") + stubEscape(sig.names[i]))
+                    // signature() already escaped Kotlin keywords, including Go parameters named `val`.
+                    for (i in sig.names.indices) args.add((if (sig.variadic && i == sig.names.size - 1) "*" else "") + sig.names[i])
                     if (native && sig.values <= 2) {
                         val prefix = "public inline fun ${if (tps.isEmpty()) "" else "$tps "}$self."
                         val params = noinline(sig.params, m.params.map { it.type })
@@ -1585,12 +1646,44 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
 
     // ------------------------------------------------------------ pieces
 
+    // Match the physical Go spelling, without Kotlin's scalar-width conversions.
+    private fun constraintKey(t: TypeRef): String? = when (t.kind) {
+        "basic" -> when (t.name) {
+            "byte" -> "uint8"
+            "rune" -> "int32"
+            "invalid type", "unsafe.Pointer" -> null
+            else -> t.name
+        }
+        "named" -> if (t.pkg.isEmpty() || t.args.isNotEmpty()) null else {
+            val decl = index.type(t.pkg, t.name)
+            if (decl?.kind == "alias") decl.underlying?.let(::constraintKey) else "${t.pkg}.${t.name}"
+        }
+        "slice" -> t.elem?.let(::constraintKey)?.let { "[]$it" }
+        "pointer" -> t.elem?.let(::constraintKey)?.let { "*$it" }
+        "map" -> t.key?.let(::constraintKey)?.let { key ->
+            t.elem?.let(::constraintKey)?.let { value -> "map[$key]$value" }
+        }
+        else -> null
+    }
+
     fun typeParameters(tps: List<BindTypeParam>): String {
         if (tps.isEmpty()) return ""
         val parts = ArrayList<String>()
         for (tp in tps) {
-            val b = bound(tp.constraint, tp.name)
-            parts.add(stubTypeParam(tp.name) + (if (b != null) " : $b" else ""))
+            val terms = if (native) tp.terms else null
+            if (native && tp.comparableOnly) {
+                parts.add("@gokotlin.GoTypeSet(\"comparable\") ${stubTypeParam(tp.name)}")
+            } else if (terms != null) {
+                val keys = terms.mapNotNull { term ->
+                    constraintKey(term.type)?.let { if (term.tilde) "~$it" else it }
+                }.distinct()
+                if (keys.isEmpty()) throw Unmappable("empty or unrepresentable Go type set for ${tp.name}")
+                val values = kotlinString(keys.joinToString("|"))
+                parts.add("@gokotlin.GoTypeSet($values) ${stubTypeParam(tp.name)}")
+            } else {
+                val b = bound(tp.constraint, tp.name)
+                parts.add(stubTypeParam(tp.name) + (if (b != null) " : $b" else ""))
+            }
         }
         return parts.joinToString(", ", "<", ">")
     }
@@ -1620,11 +1713,12 @@ private class PackageStub(val pkg: BindPackage, val index: PackageIndex, shadow:
     /** `@gokotlin.GoName(...)` with the arguments that are not the default. */
     fun annotation(
         name: String = "", pkg: String = "", recv: String = "", error: Boolean = false, asResult: Boolean = false, results: Int = 0, via: String = "", params: String = "",
-        returns: String = "", typeParams: String = "", nonNull: String = "",
+        returns: String = "", typeParams: String = "", nonNull: String = "", shape: String = "",
     ): String {
         val args = ArrayList<String>()
         if (name.isNotEmpty()) args.add("name = ${kotlinString(name)}")
         if (pkg.isNotEmpty()) args.add("pkg = ${kotlinString(pkg)}" + stubPkgNameArgument(pkg, this.pkg.name))
+        if (shape.isNotEmpty()) args.add("shape = ${kotlinString(shape)}")
         if (recv.isNotEmpty()) args.add("recv = ${kotlinString(recv)}")
         if (error) args.add("error = true")
         if (asResult) args.add("asResult = true")
