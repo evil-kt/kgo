@@ -163,7 +163,7 @@ fun read(ctx: Ctx) {
   泛型实参决定实际的 Go 类型，`Int` 对应 `int`，`UInt` 对应 `uint`。
   `int32`、`uint32`、`uintptr` 可分别用 `GoInt32`、`GoUInt32`、`GoUintptr` 表示。
   `[]byte` 对应 `GoSlice<UByte>`。不会把不同位宽强行合并为一个重载。
-- 生成的 `@gokotlin.GoTypeSet` 供 kgo 使用。K2 完成类型推断后，构建与 kCore 分析进程
+- 生成的 `@gokotlin.GoTypeSet` 供 kgo 使用。K2 完成类型推断后，构建与 KMR 分析进程
   在同一处校验调用和泛型类实参，违反约束会在 Kotlin 源码处给出 `KGO_TYPE_SET`。
   独立的 Kotlin/JVM 编译器不执行这项检查。单独的 `comparable` 会预先拒绝可确认不能
   比较的 Go 切片、映射、函数和结构体。依赖具体实例化布局的可比较性由 Go 最终检查。

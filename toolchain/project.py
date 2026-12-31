@@ -32,7 +32,7 @@ def identity(sdk, version, engine):
     h = hashlib.sha256()
     h.update(json.dumps([str(sdk), version, engine]).encode())
     # Include local edits to a replace target as well as published module updates.
-    files = [ROOT / s for s in ("go.mod", "go.sum")]
+    files = [ROOT / s for s in ("go.mod", "go.sum", "compiler/kmr/kmr-k2-sources.zip")]
     for directory in ("compiler", "bind", "stdlib", "toolchain", "amigos/peer"):
         files.extend(p for p in (ROOT / directory).rglob("*") if p.is_file() and
                      p.suffix in {".go", ".kt", ".py", ".json", ".txt", ".mod", ".sum"})

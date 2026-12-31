@@ -86,11 +86,13 @@ func (c *moduleCatalog) expandReferences(m *projectModule, tests bool) error {
 	if !filepath.IsAbs(lib) {
 		return fmt.Errorf("set KGO_ENGINE to scan fully qualified references")
 	}
-	digest, err := fileHash(filepath.Join(lib, "gokotlin-compiler.jar"))
-	if err != nil {
-		return err
+	for _, jar := range []string{"gokotlin-compiler.jar", "kmr-k2.jar"} {
+		digest, err := fileHash(filepath.Join(lib, jar))
+		if err != nil {
+			return err
+		}
+		h.Write(digest[:])
 	}
-	h.Write(digest[:])
 	key := [32]byte(h.Sum(nil))
 	out, e := cacheRead(key)
 	if e != nil || os.Getenv("KGO_NOCACHE") == "1" {

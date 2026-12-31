@@ -1,6 +1,6 @@
 package kgo
 
-import gokotlin.frontend.SourceNames
+import kgo.frontend.SourceNames
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64

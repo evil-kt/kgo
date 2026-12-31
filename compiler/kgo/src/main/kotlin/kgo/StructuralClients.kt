@@ -3,14 +3,13 @@ package kgo
 import ANONYMOUS_INTERFACES
 import BindPackage
 import StructuralClient
-import gokotlin.frontend.Pipeline
+import kgo.frontend.goParser
 import java.nio.file.Files
 import java.nio.file.Path
 import org.jetbrains.kotlin.lexer.KtTokens
 import org.jetbrains.kotlin.psi.KtClassOrObject
 import org.jetbrains.kotlin.psi.KtClass
 import org.jetbrains.kotlin.psi.KtNamedFunction
-import org.jetbrains.kotlin.psi.KtPsiFactory
 import org.jetbrains.kotlin.name.render
 import stubLowerCamel
 
@@ -29,7 +28,7 @@ internal fun structuralClients(paths: List<Path>, packages: List<BindPackage>): 
         }
     }.distinctBy { it.first }
     if (shapes.isEmpty()) return emptyMap()
-    val factory = KtPsiFactory(Pipeline.environment.project, false)
+    val factory = goParser.psiFactory()
     val result = sortedMapOf<String, MutableSet<String>>()
     for (path in paths) {
         val source = factory.createFile(path.fileName.toString(), Files.readString(path))

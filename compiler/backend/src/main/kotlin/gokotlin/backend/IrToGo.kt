@@ -120,7 +120,7 @@ class IrToGo(
     private val packages: PackageMap? = null,
     private val testFiles: Set<String> = emptySet(),
     /** The KDoc of the declarations and the written form of the constants (P-247). */
-    private val sourceForms: gokotlin.frontend.SourceForms = gokotlin.frontend.SourceForms.NONE,
+    private val sourceForms: kgo.frontend.SourceForms = kgo.frontend.SourceForms.NONE,
     private val sourceTypes: Map<IrClass,IrType> = emptyMap(),
 ) {
     /** Q56: a declaration that got `Foo_2` because `Foo` was taken is reported as a warning at its position (the build goes on). */
@@ -597,12 +597,12 @@ class IrToGo(
                 if (!allowed || !t.isConst || (t.parent !is IrFile && (t.parent as? IrClass)?.isCompanion != true)) return null
                 return ((t.backingField?.initializer?.expression as? IrConst)?.value as? Number)?.toLong()?.let(java.math.BigInteger::valueOf)
             }
-            fun eval(f: gokotlin.frontend.ConstForm): java.math.BigInteger? {
+            fun eval(f: kgo.frontend.ConstForm): java.math.BigInteger? {
                 val v = when (f) {
-                    is gokotlin.frontend.ConstForm.Literal -> f.value
-                    is gokotlin.frontend.ConstForm.Ref -> refValue(f.property)
-                    is gokotlin.frontend.ConstForm.Unary -> eval(f.x)?.let { x -> when (f.op) { "-" -> x.negate(); "+" -> x; "^" -> x.not(); else -> null } }
-                    is gokotlin.frontend.ConstForm.Binary -> {
+                    is kgo.frontend.ConstForm.Literal -> f.value
+                    is kgo.frontend.ConstForm.Ref -> refValue(f.property)
+                    is kgo.frontend.ConstForm.Unary -> eval(f.x)?.let { x -> when (f.op) { "-" -> x.negate(); "+" -> x; "^" -> x.not(); else -> null } }
+                    is kgo.frontend.ConstForm.Binary -> {
                         val l = eval(f.l) ?: return null
                         val r = eval(f.r) ?: return null
                         when (f.op) {
@@ -619,11 +619,11 @@ class IrToGo(
                 return v?.takeIf { it >= min && it <= max }
             }
             if (eval(form) != expected) return null
-            fun expr(f: gokotlin.frontend.ConstForm): GoExpr? = when (f) {
-                is gokotlin.frontend.ConstForm.Literal -> BasicLit(LitKind.INT, f.text)
-                is gokotlin.frontend.ConstForm.Ref -> names.property(f.property)?.let { QualifiedName.expr(it) }
-                is gokotlin.frontend.ConstForm.Unary -> expr(f.x)?.let { Unary(f.op, it) }
-                is gokotlin.frontend.ConstForm.Binary -> expr(f.l)?.let { l -> expr(f.r)?.let { r -> Binary(f.op, l, r) } }
+            fun expr(f: kgo.frontend.ConstForm): GoExpr? = when (f) {
+                is kgo.frontend.ConstForm.Literal -> BasicLit(LitKind.INT, f.text)
+                is kgo.frontend.ConstForm.Ref -> names.property(f.property)?.let { QualifiedName.expr(it) }
+                is kgo.frontend.ConstForm.Unary -> expr(f.x)?.let { Unary(f.op, it) }
+                is kgo.frontend.ConstForm.Binary -> expr(f.l)?.let { l -> expr(f.r)?.let { r -> Binary(f.op, l, r) } }
             }
             return expr(form)
         }
@@ -5389,7 +5389,7 @@ class IrToGo(
             // FIR. API-specific decisions stay in the Kotlin library.
             if (callee.name.asString() == "legacyCoroutineApi" &&
                 callee.kotlinFqName.asString() == "kotlinx.coroutines.legacyCoroutineApi") {
-                return Ident(gokotlin.frontend.StdlibSources.legacyCoroutines.toString(), p)
+                return Ident(kgo.frontend.StdlibSources.legacyCoroutines.toString(), p)
             }
             hashOperation(c,callee,p)?.let { return it }
             referenceArrayIntrinsic(c,callee,p)?.let { return it }

@@ -4,8 +4,7 @@
 package kgo
 
 import gokotlin.backend.codegen.GoStub
-import gokotlin.frontend.FrontendResult
-import java.nio.file.Path
+import dev.evilkt.kmr.k2.K2Ir
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.ir.IrStatement
 import org.jetbrains.kotlin.ir.declarations.*
@@ -24,26 +23,23 @@ private data class Binding(val get:IrSimpleFunction,val put:IrSimpleFunction,val
 private data class Place(val read:()->IrExpression, val replace:(IrExpression)->IrExpression)
 private class Invalid(val at:IrExpression,val reason:String):Exception(reason)
 
-fun lowerGoAssignments(fe: FrontendResult.Success, stubs: Set<Path>, markerFile: Path): Boolean =
-    lowerGoAssignments(fe, stubs, markerFile) { System.err.println(it.render()) }
-
 /** Shared IR checks for the joint compiler and in-memory analysis. */
 fun lowerGoAssignments(
-    fe: FrontendResult.Success,
-    stubs: Set<Path>,
-    markerFile: Path,
-    report: (gokotlin.frontend.Diagnostic) -> Unit,
+    fe: K2Ir,
+    stubs: Set<String>,
+    markerFile: String,
+    report: (kgo.frontend.Diagnostic) -> Unit,
 ): Boolean {
     if (!checkGoTypeSets(fe, report)) return false
     linkInheritedCalls(fe.irModule)
     val files=fe.irModule.files
-    val marker=files.first{it.fileEntry.name==markerFile.toString()}.declarations.filterIsInstance<IrClass>().single{it.name.asString()=="GoStruct"}
+    val marker=files.first{it.fileEntry.name==markerFile}.declarations.filterIsInstance<IrClass>().single{it.name.asString()=="GoStruct"}
     val bindings=mutableMapOf<IrProperty,Binding>()
     val structs=mutableMapOf<IrClass,IrSimpleFunction>()
     val indexers=mutableMapOf<IrSimpleFunction,IrSimpleFunction>()
     val nativeValues=mutableMapOf<IrClass,GoStub>()
     for(f in files.filter { file ->
-        file.packageFqName.asString() == "kotlin.go" || stubs.any { it.toString() == file.fileEntry.name }
+        file.packageFqName.asString() == "kotlin.go" || file.fileEntry.name in stubs
     }) {
         val helpers=f.declarations.filterIsInstance<IrSimpleFunction>().associateBy{it.name.asString()}
         for (c in f.declarations.filterIsInstance<IrClass>()) {
@@ -244,8 +240,8 @@ fun lowerGoAssignments(
             ok=false
             val offset=bad.at.startOffset.coerceAtLeast(0)
             val f=file.fileEntry
-            report(gokotlin.frontend.Diagnostic(
-                gokotlin.frontend.Severity.ERROR, f.name, f.getLineNumber(offset) + 1,
+            report(kgo.frontend.Diagnostic(
+                kgo.frontend.Severity.ERROR, f.name, f.getLineNumber(offset) + 1,
                 f.getColumnNumber(offset) + 1, "KGO_WRITEBACK: ${bad.reason}", "KGO_WRITEBACK",
             ))
         }

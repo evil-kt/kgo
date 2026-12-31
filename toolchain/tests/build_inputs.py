@@ -25,8 +25,11 @@ class BuildInputs:
 
     @classmethod
     def read(cls, repo, env):
-        jar = Path(env["KGO_ENGINE"]) / "gokotlin-compiler.jar"
-        return cls(sha256(jar.read_bytes()).hexdigest(), runtime_digest(repo / "rt"))
+        lib = Path(env["KGO_ENGINE"])
+        digest = sha256()
+        for name in ("gokotlin-compiler.jar", "kmr-k2.jar"):
+            digest.update(name.encode() + b"\0" + sha256((lib / name).read_bytes()).digest())
+        return cls(digest.hexdigest(), runtime_digest(repo / "rt"))
 
     def verify(self, repo, env):
         if self != self.read(repo, env):

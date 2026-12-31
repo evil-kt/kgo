@@ -18,7 +18,7 @@ cd kgo
 
 kgo 贡献者基于 [gokotlin 0.12.0-alpha](https://github.com/CaspianVahagn/gokotlin/tree/a46fe607bed82678004a56287036fe12f9c26b4d) 修改了本文档和项目源码。保留原始提交、[Apache 2.0 许可](LICENSE)、[项目通知](NOTICE)和[第三方来源](THIRD_PARTY.md)。旧构建工具、历史文档、IDE 插件和模块路径迁移见[维护范围](docs/maintenance.md)。
 
-编译器宿主可以按需构建 [kCore 适配器](compiler/kcore/README.md)，在同一次 K2 分析里读取声明、类型、引用和诊断，并继续处理经过 Go 写回检查的 IR。日常 `go build` 和 `./kgo` 沿用原有入口。
+命令行与 IDE 通过 [KMR 的原生 K2 驱动](compiler/kmr/README.md)共用官方 Kotlin 编译器。一次请求在同一会话中读取 FIR 并交付通过 Go 检查的 IR。kgo 固定并携带 KMR 宿主源码，应用工程不需要安装 KMR、Gradle 或 IDE。
 
 [十项平台差异与决策记录](docs/adr/0056-kotlin-go-diagnostics.md)列出三项诊断修复和七项保留行为。`./kgo diagnostics --list` 查看清单，`./kgo diagnostics --race --vet` 逐项验证 Go 行为。使用对应版本的 `--js-stdlib /path/to/kotlin-stdlib-js-2.5.0.klib` 可加入 JVM 和 JS 对照。
 
@@ -253,7 +253,7 @@ fun step(players: Roster, amount: Int): Int {
 | [转换器](https://github.com/IceCream-QAQ/MixGo/blob/d4aa08535b6b0ba3de4b9f6757394a28cca39935/goform/decode.go) · [编译器入口](https://github.com/IceCream-QAQ/MixGo/blob/d4aa08535b6b0ba3de4b9f6757394a28cca39935/noder/inject.go) | 从 IR 构造语法树，进入 types2 和后续原生编译，不生成中间 Go 文本 |
 | [状态机](compiler/kgo/src/main/kotlin/kgo/StateMachines.kt) · [续体执行器](rt/frame.go) | 在 Kotlin AmiGo 内生成可恢复状态，Go 运行时管理挂起、恢复和异常清理 |
 | [项目客户端](toolchain/planner/runtime.go) · [模块选择](toolchain/planner/modules.go) · [依赖维护](toolchain/planner/dependencies.go) | 选择模块，配置本地运行时，为 `tidy` 和 `vendor` 提供导入声明 |
-| [模块声明](compiler/frontend-bridge/src/main/kotlin/gokotlin/frontend/ModuleHeader.kt) · [链接](toolchain/planner/link.go) | 为每个模块独立执行 K2，将 Kotlin 声明提供给消费方 |
+| [模块声明](compiler/kgo/src/main/kotlin/kgo/frontend/ModuleHeader.kt) · [链接](toolchain/planner/link.go) | 为每个模块独立执行 K2，将 Kotlin 声明提供给消费方 |
 | [Go 类型信息](bind/internal/walk/native.go) · [声明生成](compiler/kgo/src/main/kotlin/StubGen.kt) | 根据选中的 Go 类型、方法集、别名和可比较性生成 K2 与 IDE 共用的声明 |
 | [编译器缓存](toolchain/planner/cache.go) | 按编译器、AmiGo、SDK、目标、源码和投影做内容校验。命中时重新计算包图并使用 Go action 缓存 |
 

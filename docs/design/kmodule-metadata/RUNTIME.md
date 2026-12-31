@@ -7,9 +7,9 @@
 | 时点 | 现有代码位置 | 建议增加的动作 |
 | --- | --- | --- |
 | 选择模块与源码 | `toolchain/planner/modules.go`、`link.go`、`header.go` | 将 Go 选中的逻辑模块路径、原 Go 包路径、依赖声明来源和文件角色送给 Kotlin 编译器 |
-| Go 类型投影 | `toolchain/planner/projection.go`、`launcher/src/main/kotlin/StubTypes.kt`、`StubGen.kt` | 从同一次 Go 模型读取真实类型和别名目标，保留未公开方法的声明包、完整方法签名和值与指针方法集 |
-| K2 完成分析 | `compiler/kgo/src/main/kotlin/kgo/Joint.kt` | 在 `FrontendBridge.analyze` 成功后、写回与泛型特化前遍历 `fe.userFiles`。用 IR 符号关联声明，PSI 补足别名拼写和精确源位 |
-| 模块声明输出 | `compiler/frontend-bridge/src/main/kotlin/gokotlin/frontend/ModuleHeader.kt` | 与 `ModuleHeader.of` 并列生成描述。不要从已改写的依赖头文件反推信息。建立源分类器与实际降级产物的映射 |
+| Go 类型投影 | `toolchain/planner/projection.go`、`compiler/kgo/src/main/kotlin/StubTypes.kt`、`StubGen.kt` | 从同一次 Go 模型读取真实类型和别名目标，保留未公开方法的声明包、完整方法签名和值与指针方法集 |
+| K2 完成分析 | `compiler/kgo/src/main/kotlin/kgo/frontend/GoTarget.kt` | 在 KMR 完成 FIR2IR 后、写回与泛型特化前遍历 `ir.userFiles`。用 IR 符号关联声明，PSI 补足别名拼写和精确源位 |
+| 模块声明输出 | `compiler/kgo/src/main/kotlin/kgo/frontend/ModuleHeader.kt` | 与 `ModuleHeader.of` 并列生成描述。不要从已改写的依赖头文件反推信息。建立源分类器与实际降级产物的映射 |
 | 选择并生成调用入口 | `Joint.kt`，在 `lowerGoAssignments` 等普通 lowering 之前 | 对获准操作生成私有 Kotlin IR 函数，复用原声明符号和类型检查。合成函数不进入公开描述或 `.bir.api` |
 | 映射与发射 | `IrToGo.kt`、`codegen/ReflectionTokens.kt`、`Wire.kt` | 按 IR 符号取得最终 Go 名称，生成调用函数、类型标识和登记材料。继续发射普通 Go AST |
 | 环合并与提交 | `toolchain/planner/cycles.go`、`entry.go` | 在包循环规划后，为每个最终 Go 实现包合成一次批量登记，同时保留原逻辑路径。由 Kotlin AmiGo 处理，不改 MixGo 协议 |

@@ -21,7 +21,7 @@ def digest(data):
 
 
 def compiler(library):
-    jars = [p for p in sorted(library.glob("*.jar")) if p.name != "gokotlin-compiler.jar"]
+    jars = [p for p in sorted(library.glob("*.jar")) if p.name not in {"gokotlin-compiler.jar", "kmr-k2.jar"}]
     stdlib = next(library.glob("kotlin-stdlib-*.jar"))
     return [
         "java", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow",

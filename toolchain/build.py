@@ -57,7 +57,7 @@ def activate(sdk, version, engine, default=True):
     adapter = prepare(sdk)
     manifest = json.loads((adapter / "manifest.json").read_text())
     engine_lib = FRONT / "engines" / engine / "jvm/lib"
-    for f in [engine_lib / "gokotlin-compiler.jar", FRONT / "bin/amigo-kotlin", sdk / "bin/go"]:
+    for f in [engine_lib / "gokotlin-compiler.jar", engine_lib / "kmr-k2.jar", FRONT / "bin/amigo-kotlin", sdk / "bin/go"]:
         if not f.is_file():
             raise RuntimeError(f"Missing {f}. Run a full bootstrap first.")
     java = shutil.which("java")

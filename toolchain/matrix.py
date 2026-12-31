@@ -74,7 +74,7 @@ def inspect(adapters, engines, source):
     artifacts = native + manifests + [front / "bin/amigo-kotlin", front / "bin/kgo-bind", amigo, formula, formula.with_name("amigo.py")]
     for name, lib in engines.items():
         require((lib / ("kotlin-compiler-embeddable-" + name + ".jar")).exists(), name)
-        require((lib / "gokotlin-compiler.jar").exists(), name)
+        require(all((lib / jar).is_file() for jar in ("gokotlin-compiler.jar", "kmr-k2.jar")), name)
         artifacts.extend(sorted(lib.glob("*.jar")))
     return hashset(artifacts, adapters)
 

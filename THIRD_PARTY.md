@@ -3,6 +3,7 @@
 | 组件 | 本仓库的使用方式 | 许可证与来源 |
 | --- | --- | --- |
 | gokotlin | 编译器、标准库声明、Go 运行时和既有示例的起点。当前分支已修改这些组件 | [上游版本](https://github.com/CaspianVahagn/gokotlin/tree/a46fe607bed82678004a56287036fe12f9c26b4d) · [Apache 2.0](LICENSE) |
+| KMR | 官方 K2 驱动和公共模型。源码归档内附 Apache 2.0 许可，打包后位于 `kmr-k2.jar!/META-INF/kmr/LICENSE` | [上游源码](https://github.com/evil-kt/kmr) · [许可证](https://github.com/evil-kt/kmr/blob/master/LICENSE) |
 | Kotlin | 公共 API、常用算法与语义参考。定种子随机序列、区间采样和 Duration 的表示与计算已移植到 Go | [Kotlin 源码](https://github.com/JetBrains/kotlin) · [许可证](https://github.com/JetBrains/kotlin/blob/master/license/LICENSE.txt) |
 | kotlinx.coroutines | 协程 API 和行为参考。Go 运行时实现了续体调度、任务树、通道与 Flow | [上游源码](https://github.com/Kotlin/kotlinx.coroutines) · [许可证](https://github.com/Kotlin/kotlinx.coroutines/blob/master/LICENSE.txt) |
 | AtomicFU | 协程 1.8.0 与 1.11.0 的 JVM 参考测试分别锁定 0.23.1 与 0.32.1，Go 端测试用标准库原子布尔值记录资源状态。应用程序和二进制包不包含该测试依赖 | [上游项目](https://github.com/Kotlin/kotlinx-atomicfu) · [0.23.1](https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/atomicfu-jvm/0.23.1/) · [0.32.1](https://repo.maven.apache.org/maven2/org/jetbrains/kotlinx/atomicfu-jvm/0.32.1/) |

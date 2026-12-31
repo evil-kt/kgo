@@ -59,6 +59,8 @@ with tempfile.TemporaryDirectory() as folder:
     (rt / "test.go").write_text("package rt")
     jar = repo / "gokotlin-compiler.jar"
     jar.write_bytes(b"one")
+    kmr = repo / "kmr-k2.jar"
+    kmr.write_bytes(b"first")
     env = {"KGO_ENGINE": folder}
     build = BuildInputs.read(repo, env)
     (rt / "probe_test.go").write_text("package rt")
@@ -66,6 +68,9 @@ with tempfile.TemporaryDirectory() as folder:
     jar.write_bytes(b"two")
     assert BuildInputs.read(repo, env).engine != build.engine
     jar.write_bytes(b"one")
+    kmr.write_bytes(b"second")
+    assert BuildInputs.read(repo, env).engine != build.engine
+    kmr.write_bytes(b"first")
     (rt / "test.go").rename(rt / "test_arm64.go")
     try:
         build.verify(repo, env)

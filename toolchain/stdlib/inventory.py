@@ -31,7 +31,7 @@ if not list(opts.lib.glob("kotlin-compiler-embeddable-*.jar")):
     p.error(f"Missing compiler in {opts.lib}. Bootstrap Kotlin 2.5.0 or supply --lib.")
 opts.out.mkdir(parents=True,exist_ok=True)
 src=here/'Inventory.kt'
-lib=[j for j in sorted(opts.lib.glob('*.jar')) if j.name!='gokotlin-compiler.jar']
+lib=[j for j in sorted(opts.lib.glob('*.jar')) if j.name not in {"gokotlin-compiler.jar", "kmr-k2.jar"}]
 cp=os.pathsep.join(str(j) for j in lib)
 jvm=['java','--enable-native-access=ALL-UNNAMED','--sun-misc-unsafe-memory-access=allow','-Xmx1800m','-XX:ActiveProcessorCount=3']
 scanner=opts.out/'scanner.jar'

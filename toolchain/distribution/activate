@@ -17,7 +17,7 @@ _kgo_activate() {
     fi
     _kgo_engine=${KGO_USE_ENGINE:-"$(cat "$KGO_HOME/ENGINE")"}
     KGO_ENGINE="$KGO_HOME/engines/$_kgo_engine/jvm/lib"
-    if [ ! -f "$KGO_ENGINE/gokotlin-compiler.jar" ]; then
+    if [ ! -f "$KGO_ENGINE/gokotlin-compiler.jar" ] || [ ! -f "$KGO_ENGINE/kmr-k2.jar" ]; then
         echo "No installed Kotlin/Go compiler for $_kgo_engine." >&2
         return 1
     fi

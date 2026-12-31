@@ -64,7 +64,7 @@ def execute(name, target, trace, args, env):
             result = run(exe, program=True)
         else:
             # The reference compilers must not see the Kotlin/Go driver.
-            cp = os.pathsep.join(str(f) for f in sorted(lib.glob("*.jar")) if f.name != "gokotlin-compiler.jar")
+            cp = os.pathsep.join(str(f) for f in sorted(lib.glob("*.jar")) if f.name not in {"gokotlin-compiler.jar", "kmr-k2.jar"})
             vm = ["java", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow",
                   "-XX:ActiveProcessorCount=3", "-Xmx1800m", "-cp", cp]
             if target == "jvm":

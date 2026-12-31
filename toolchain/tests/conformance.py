@@ -221,7 +221,7 @@ def main():
 
     # The reference build must not resolve symbols from Kotlin/Go.
     classpath = os.pathsep.join(str(jar) for jar in sorted(reference.glob("*.jar"))
-                                 if jar.name != "gokotlin-compiler.jar")
+                                 if jar.name not in {"gokotlin-compiler.jar", "kmr-k2.jar"})
     jvm_stdlib = dependency("kotlin-stdlib-*.jar")
     jvm_coroutines = core or dependency("kotlinx-coroutines-core-jvm-*.jar")
     if version is None:

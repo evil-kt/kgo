@@ -1,6 +1,8 @@
 """Build the K2 bridge, Go backend and joint compiler from source with JDK tools."""
 from pathlib import Path
 import shutil
+import os
+import kmr_sources
 import subprocess
 import tempfile
 from kgo_libs import resolve
@@ -11,15 +13,17 @@ def build_compiler(checkout, output, local_jars=None, download=False, version="2
     lib = sdk / "lib"
     cp = resolve(lib, version, local_jars, download)
     sources=[]
-    for module in ("frontend-bridge","goast","backend","kgo"):
+    for module in ("goast", "backend", "kgo"):
         for scope in ("main","shared"):
             parent=checkout/"compiler"/module/"src"/scope/"kotlin"
             sources.extend(sorted(str(p.relative_to(checkout)) for p in parent.rglob("*.kt")))
     if version == "2.5.0":
-        compat = "compiler/frontend-bridge/src/main/kotlin/gokotlin/frontend/CompilerApi.kt"
+        compat = "compiler/kgo/src/main/kotlin/kgo/frontend/CompilerApi.kt"
         sources[sources.index(compat)] = compat.replace("/main/", "/k25/")
-    with tempfile.TemporaryDirectory(prefix="jvm-build-") as tmp:
+    with tempfile.TemporaryDirectory(dir=lib, prefix="jvm-build-") as tmp:
         tmp=Path(tmp)
+        kmr = kmr_sources.assemble(cp, tmp / "kmr")
+        cp = cp + os.pathsep + str(kmr)
         classes=tmp/"classes"
         for folder,resource in [("src","gokotlin-stdlib"),("ext","gokotlin-ext")]:
             src=checkout/"stdlib"/folder
@@ -38,5 +42,9 @@ def build_compiler(checkout, output, local_jars=None, download=False, version="2
             "-XX:ActiveProcessorCount=4","-Xmx3200m","-cp",cp,"org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
             "-no-reflect","-no-stdlib","-jvm-target","25","-opt-in=org.jetbrains.kotlin.ir.symbols.UnsafeDuringIrConstructionAPI",
             "-opt-in=org.jetbrains.kotlin.DeprecatedCompilerApi","-cp",cp,"-d",str(classes),*sources],cwd=checkout,check=True)
-        subprocess.run(["jar","cf",str(lib/"gokotlin-compiler.jar"),"-C",str(classes),"."],check=True)
+        compiler = tmp / "gokotlin-compiler.jar"
+        subprocess.run(["jar", "cf", compiler, "-C", classes, "."], check=True)
+        # A failed host or backend build must not replace either installed JAR.
+        kmr.replace(lib / kmr.name)
+        compiler.replace(lib / compiler.name)
     return sdk

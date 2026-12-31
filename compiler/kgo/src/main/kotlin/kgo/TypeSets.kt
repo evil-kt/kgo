@@ -2,9 +2,9 @@ package kgo
 
 import gokotlin.backend.TypeMapper
 import gokotlin.backend.codegen.GoStub
-import gokotlin.frontend.Diagnostic
-import gokotlin.frontend.FrontendResult
-import gokotlin.frontend.Severity
+import kgo.frontend.Diagnostic
+import dev.evilkt.kmr.k2.K2Ir
+import kgo.frontend.Severity
 import gokotlin.goast.GoType
 import org.jetbrains.kotlin.ir.IrElement
 import org.jetbrains.kotlin.ir.declarations.*
@@ -16,7 +16,7 @@ import org.jetbrains.kotlin.types.Variance
 
 // Kotlin has no upper bound for a disjunction of unrelated types. Check
 // resolved arguments after K2 has inferred them, before specializing calls.
-// Both the CLI and the kCore worker reach this pass.
+// Both the CLI and the KMR worker reach this pass.
 private data class NativeType(val identity: String, val underlying: String = identity)
 
 private fun nativeType(type: IrType): NativeType? {
@@ -66,7 +66,7 @@ private fun IrTypeParameter.alternatives(): List<String>? {
     return (GoStub.argument(ann, "terms") as? String)?.split('|')
 }
 
-internal fun checkGoTypeSets(fe: FrontendResult.Success, report: (Diagnostic) -> Unit): Boolean {
+internal fun checkGoTypeSets(fe: K2Ir, report: (Diagnostic) -> Unit): Boolean {
     var valid = true
     for (file in fe.userFiles) {
         val seen = mutableSetOf<Pair<Int, IrTypeParameter>>()

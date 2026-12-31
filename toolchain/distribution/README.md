@@ -1,5 +1,7 @@
 # Kotlin AmiGo
 
+每个引擎目录包含同版的 `gokotlin-compiler.jar` 和 `kmr-k2.jar`。KMR 使用官方 Kotlin 编译器处理 FIR 和 IR。版本和源码摘要保存在 `kmr/sources.json`。使用时无需 KMR 源码目录或 Gradle。
+
 0.5.0 提供间接类型声明、结构化接口与具名函数的 lambda 适配。激活后可运行 `go -C examples/interop run .`。多模块构建需要 MixGo 0.4.0。诊断功能需要同版运行时。手动配置 `replace` 的项目应将 `github.com/evil-kt/kgo/rt` 指向本包的 `rt`。单模块仍可使用 MixGo 0.3.0。
 
 这是 Kotlin/Go 在 Go 构建链中的语言扩展。解压后在当前目录执行以下命令。准备 JDK 25、完整 Go SDK，以及与该 SDK 版本和机器架构匹配的独立 MixGo 宿主。三个组件可以放在不同目录。无需 Gradle。

@@ -3,8 +3,8 @@ package kgo
 import BindPackage
 import generateStubs
 import parseBindPackage
-import gokotlin.frontend.ExtSources
-import gokotlin.frontend.SourceNames
+import kgo.frontend.ExtSources
+import kgo.frontend.SourceNames
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path

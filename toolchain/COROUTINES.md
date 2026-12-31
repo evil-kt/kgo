@@ -133,7 +133,7 @@ KGO_COROUTINES_API=1.8.0 ./kgo -C examples/structured run .
 KGO_COROUTINES_API=1.11.0 ./kgo -C examples/structured run .
 ```
 
-该设置在 [FIR 解析之前](../compiler/frontend-bridge/src/main/kotlin/gokotlin/frontend/StdlibSources.kt)选择扩展声明，并参与 [K2 缓存键](planner/cache.go)的计算。旧扩展集不提供新增的 Flow 批处理、分组与聚合、`StateFlow.onSubscription`、`SharedFlow.asFlow`、`SharedFlow.collectLatest`、`CompletableDeferred.asDeferred` 和 `ReceiveChannel.consumeTo`。对于 `ChannelResult.getOrThrow()`，编译器也会选择该版本的错误提示。新版分别说明通道暂时没有结果和无原因关闭两种情况。两版都原样抛出用户提供的关闭原因。[空流的状态转换](tests/compat/emptysharing/Main.kt)也受该选项控制。对于没有初始值的 `stateIn(scope)`，1.11.0 在空流正常完成时抛出 `NoSuchElementException`，1.8.0 继续等待，调用方可以取消这次等待。该选项用于兼容已实现的源代码差异，不切换调度器，也不下载或替换整个 kotlinx.coroutines 库。两个选择均使用同一个 Kotlin AmiGo 和同一套 MixGo 宿主。
+该设置在 [FIR 解析之前](../compiler/kgo/src/main/kotlin/kgo/frontend/StdlibSources.kt)选择扩展声明，并参与 [K2 缓存键](planner/cache.go)的计算。旧扩展集不提供新增的 Flow 批处理、分组与聚合、`StateFlow.onSubscription`、`SharedFlow.asFlow`、`SharedFlow.collectLatest`、`CompletableDeferred.asDeferred` 和 `ReceiveChannel.consumeTo`。对于 `ChannelResult.getOrThrow()`，编译器也会选择该版本的错误提示。新版分别说明通道暂时没有结果和无原因关闭两种情况。两版都原样抛出用户提供的关闭原因。[空流的状态转换](tests/compat/emptysharing/Main.kt)也受该选项控制。对于没有初始值的 `stateIn(scope)`，1.11.0 在空流正常完成时抛出 `NoSuchElementException`，1.8.0 继续等待，调用方可以取消这次等待。该选项用于兼容已实现的源代码差异，不切换调度器，也不下载或替换整个 kotlinx.coroutines 库。两个选择均使用同一个 Kotlin AmiGo 和同一套 MixGo 宿主。
 
 `./kgo conformance` 会选择和对照 JAR 对应的扩展集，`./kgo upstream --coroutines` 按 `--core-version` 选择。报告中的 `coroutinesApi` 记录实际使用的值。见[同源码切换与缓存测试](tests/verify_coroutine_extensions.py)。
 

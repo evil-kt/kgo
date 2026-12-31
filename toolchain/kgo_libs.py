@@ -61,7 +61,7 @@ def main():
     root = HERE.parent
     version = opts.engine or (root / "ENGINE").read_text().strip()
     lib = root / "engines" / version / "jvm/lib"
-    if version not in LOCKS or not (lib / "gokotlin-compiler.jar").is_file():
+    if version not in LOCKS or not all((lib / jar).is_file() for jar in ("gokotlin-compiler.jar", "kmr-k2.jar")):
         parser.error("No bundled Kotlin/Go engine for " + version)
     resolve(lib, version, opts.jars, opts.fetch)
     print(f"Verified JVM libraries for Kotlin {version}")
